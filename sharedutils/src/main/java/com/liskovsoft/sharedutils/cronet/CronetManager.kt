@@ -3,8 +3,10 @@ package com.liskovsoft.sharedutils.cronet
 import android.content.Context
 import com.liskovsoft.sharedutils.mylogger.Log
 import java.io.File
+import java.util.concurrent.Executors
 import org.chromium.net.CronetEngine
 import org.chromium.net.ExperimentalCronetEngine
+import org.chromium.net.RequestFinishedInfo
 import org.chromium.net.impl.NativeCronetProvider
 
 object CronetManager {
@@ -17,6 +19,25 @@ object CronetManager {
     private var engine: CronetEngine? = null
     // Under the lock
     private var isWarmUpStarted = false
+    @Volatile
+    private var requestFinishedListener: RequestFinishedListener? = null
+
+    /**
+     * Told of each of the engine's requests that ended, with its metrics: when its lookup, connect, TLS handshake and answer were, a
+     * reused connection, the protocol (see RequestFinishedInfo). On a thread of its own.
+     */
+    fun interface RequestFinishedListener {
+        fun onRequestFinished(info: RequestFinishedInfo)
+    }
+
+    /**
+     * E.g. the app's diagnostics, which time the player's requests (see Connections in the app). The engine tells each request once
+     * it's made with a listener of its own (see makeEngine), which goes to this one, so it can be set any time: null for none.
+     */
+    @JvmStatic
+    fun setRequestFinishedListener(listener: RequestFinishedListener?) {
+        requestFinishedListener = listener
+    }
 
     /**
      * Makes the engine ahead, on a thread of its own: making it loads its native library, which the run's first video did on the main
@@ -116,7 +137,7 @@ object CronetManager {
                 //    builder.setExperimentalOptions(experimentalOptions)
                 //}
 
-                engine = builder.build()
+                engine = builder.build().also { addRequestFinishedListener(it) }
             } catch (e: UnsatisfiedLinkError) {
                 // Fatal Exception: java.lang.UnsatisfiedLinkError
                 // Cannot load library: soinfo_relocate(linker.cpp:982): cannot locate symbol "getauxval" referenced by "libcronet.101.0.4951.41.so".
@@ -126,5 +147,32 @@ object CronetManager {
         }
 
         return engine
+    }
+
+    /**
+     * From the engine's first request: the metrics of a request are gathered only when the engine has a listener as it starts. The
+     * listener's thread is one of its own: Cronet's network thread isn't held up.
+     */
+    private fun addRequestFinishedListener(engine: CronetEngine) {
+        val executor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "CronetRequestFinished").apply { isDaemon = true }
+        }
+
+        try {
+            engine.addRequestFinishedListener(object : RequestFinishedInfo.Listener(executor) {
+                override fun onRequestFinished(requestInfo: RequestFinishedInfo) {
+                    try {
+                        requestFinishedListener?.onRequestFinished(requestInfo)
+                    } catch (e: RuntimeException) {
+                        // The request is done with: only its metrics are lost
+                        Log.e(TAG, "Request finished listener failed: " + e.message)
+                    }
+                }
+            })
+        } catch (e: RuntimeException) {
+            // E.g. an engine that can't tell them: its requests go on untimed
+            Log.e(TAG, "Can't listen to the engine's requests: " + e.message)
+            executor.shutdown()
+        }
     }
 }

@@ -21,14 +21,21 @@ import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionService;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Asks public DNS servers, over UDP or HTTPS (see GlobalPreferences.DNS_PROTOCOL_*), rather than the system's DNS.<br/>
@@ -52,6 +59,21 @@ public class PublicDnsResolver implements Dns {
         thread.setDaemon(true);
         return thread;
     });
+    /**
+     * A server that hasn't answered in this long is followed by the next as well, and the first answer of either is taken: about ten of
+     * the round trips seen. Each server was waited for till its timeout before the next was asked: three starts lost 2.5 s each to
+     * one that didn't answer, then the next answered in ~40 ms, and one of them never played (Z6R2NPPX).
+     */
+    @VisibleForTesting
+    static final long HEDGE_MS = 400;
+    /**
+     * The queries shared by the lookups (see mQuerying), and each server's query of them. Daemons: none keeps the app's process up.
+     */
+    private static final ExecutorService sQueries = Executors.newCachedThreadPool(runnable -> {
+        Thread thread = new Thread(runnable, "PublicDnsResolver query");
+        thread.setDaemon(true);
+        return thread;
+    });
     private static final Object sLock = new Object();
     static final Probe DEFAULT_PROBE = PublicDnsResolver::isReachable;
     private static volatile Probe sProbe = DEFAULT_PROBE;
@@ -62,7 +84,8 @@ public class PublicDnsResolver implements Dns {
      */
     private static final long MAX_CACHE_MS = 10 * 60 * 1_000;
     /**
-     * Asked in turn, from the one that answered last, while each fails (e.g. the IPv4 ones on a network without IPv4)
+     * Asked in turn, from the one that answered last, while each fails (e.g. the IPv4 ones on a network without IPv4) or hasn't
+     * answered in HEDGE_MS
      */
     private final List<Resolver> mServers;
     private volatile int mAnswering;
@@ -71,6 +94,12 @@ public class PublicDnsResolver implements Dns {
      * player asked the server again: 43 of 70 spent 111-436 ms on it (9E8WV5TE). An empty answer isn't kept.
      */
     private final Map<String, Answer> mCache = new ConcurrentHashMap<>();
+    /**
+     * By name and type, as mCache: the query being asked, which a lookup of the same meanwhile waits for rather than ask its own. A
+     * start's video and audio connections looked up one host 3 ms apart, each with its own query: 840 ms against 42 ms (93HXRTB5).
+     * Left once its answer is kept.
+     */
+    private final ConcurrentMap<String, Future<Answer>> mQuerying = new ConcurrentHashMap<>();
 
     private static final class Answer {
         final List<InetAddress> addresses;
@@ -338,23 +367,111 @@ public class PublicDnsResolver implements Dns {
 
     private List<InetAddress> queryWithFallback(String hostname, int type) {
         String key = type + " " + hostname;
-        long nowMs = System.nanoTime() / 1_000_000;
-        Answer cached = mCache.get(key);
+        Answer cached = getCached(key);
 
-        if (cached != null && nowMs < cached.expiresAtMs) {
+        if (cached != null) {
             return new ArrayList<>(cached.addresses);
         }
 
-        Answer answer = Answer.failed(nowMs);
+        FutureTask<Answer> query = new FutureTask<Answer>(() -> queryServers(key, hostname, type)) {
+            @Override
+            protected void done() {
+                mQuerying.remove(key, this);
+            }
+        };
+        Future<Answer> querying = mQuerying.putIfAbsent(key, query);
+
+        if (querying == null) {
+            querying = query;
+
+            try {
+                sQueries.execute(query);
+            } catch (RuntimeException | OutOfMemoryError e) {
+                // No thread for it (e.g. out of memory): never run, it would stay in mQuerying, and a lookup that took it meanwhile would
+                // wait for it forever. Cancelled, it leaves (see done) and theirs fail too.
+                query.cancel(false);
+                return new ArrayList<>();
+            }
+        }
+
+        return new ArrayList<>(getAnswer(querying).addresses);
+    }
+
+    /**
+     * The answer kept, while its TTL lasts
+     */
+    @Nullable
+    private Answer getCached(String key) {
+        Answer cached = mCache.get(key);
+
+        return cached != null && System.nanoTime() / 1_000_000 < cached.expiresAtMs ? cached : null;
+    }
+
+    /**
+     * The query's answer: failed when the lookup was cancelled meanwhile (its thread interrupted, e.g. by OkHttp). The query goes on
+     * for the other lookups waiting for it, and its answer is kept for the next.
+     */
+    private static Answer getAnswer(Future<Answer> query) {
+        try {
+            return query.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | CancellationException e) {
+            // Failed
+        }
+
+        return Answer.failed(System.nanoTime() / 1_000_000);
+    }
+
+    /**
+     * The servers in turn, from the one that answered last, and the first answer of any. One that fails is followed by the next at
+     * once (e.g. an IPv4 one on a network without IPv4), one that hasn't answered in HEDGE_MS by the next as well, while it's still
+     * waited for. The answer is kept before the lookups waiting for it are given it (see mQuerying).
+     */
+    private Answer queryServers(String key, String hostname, int type) throws InterruptedException {
+        // One that ended as this one was being made has just kept its answer
+        Answer cached = getCached(key);
+
+        if (cached != null) {
+            return cached;
+        }
+
+        long nowMs = System.nanoTime() / 1_000_000;
         int first = mAnswering;
+        int count = mServers.size();
+        CompletionService<Answer> answers = new ExecutorCompletionService<>(sQueries);
+        Map<Future<Answer>, Integer> asked = new HashMap<>();
+        Answer answer = Answer.failed(nowMs);
 
-        for (int i = 0; i < mServers.size(); i++) {
-            int index = (first + i) % mServers.size();
-            answer = query(hostname, type, mServers.get(index), nowMs);
+        try {
+            asked.put(answers.submit(() -> query(hostname, type, mServers.get(first), nowMs)), first);
+            int waiting = 1;
 
-            if (!answer.isFailed) {
-                mAnswering = index;
-                break;
+            while (waiting > 0) {
+                Future<Answer> done = asked.size() < count ? answers.poll(HEDGE_MS, TimeUnit.MILLISECONDS) : answers.take();
+
+                if (done != null) {
+                    waiting--;
+                    Answer result = getAnswer(done);
+
+                    if (!result.isFailed) {
+                        mAnswering = asked.get(done);
+                        answer = result;
+                        break;
+                    }
+                }
+
+                // Not answered yet, or failed: the next as well
+                if (asked.size() < count) {
+                    int index = (first + asked.size()) % count;
+                    asked.put(answers.submit(() -> query(hostname, type, mServers.get(index), nowMs)), index);
+                    waiting++;
+                }
+            }
+        } finally {
+            // The ones still waited for
+            for (Future<Answer> query : asked.keySet()) {
+                query.cancel(true);
             }
         }
 
@@ -364,7 +481,7 @@ public class PublicDnsResolver implements Dns {
             mCache.remove(key);
         }
 
-        return new ArrayList<>(answer.addresses);
+        return answer;
     }
 
     private Answer query(String hostname, int type, Resolver resolver, long nowMs) {

@@ -12,8 +12,10 @@ import org.xbill.DNS.TSIG;
 import org.xbill.DNS.Type;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.InetAddress;
 import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -134,6 +136,72 @@ public class PublicDnsResolverTest {
     }
 
     /**
+     * A server that doesn't answer is followed by the next once HEDGE_MS has gone by, not once its timeout has: three starts lost 2.5 s
+     * each to one, and the next answered in ~40 ms (Z6R2NPPX). The next lookups start with the one that answered.
+     */
+    @Test
+    public void aServerThatDoesntAnswerIsFollowedByTheNextAfterTheHedge() throws Exception {
+        resetIpv6Probe(false);
+        CountDownLatch release = new CountDownLatch(1);
+        FakeServer silent = FakeServer.silent(release);
+        FakeServer answering = FakeServer.answering("203.0.113.7");
+        PublicDnsResolver resolver = new PublicDnsResolver(Arrays.asList(silent, answering));
+
+        try {
+            long startMs = System.nanoTime() / 1_000_000;
+            assertEquals(ipv4("203.0.113.7"), resolver.lookup(uniqueHost()));
+            long tookMs = System.nanoTime() / 1_000_000 - startMs;
+
+            assertTrue("took " + tookMs + " ms", tookMs >= PublicDnsResolver.HEDGE_MS && tookMs < FakeServer.SILENT_MS);
+            assertEquals(1, resolver.getAnsweringServer());
+            int silentQueries = silent.queries;
+
+            assertEquals(ipv4("203.0.113.7"), resolver.lookup(uniqueHost()));
+            assertEquals(silentQueries, silent.queries);
+        } finally {
+            release.countDown();
+        }
+    }
+
+    /**
+     * A start's video and audio connections look up one host at once: one query, the other lookup waits for its answer (93HXRTB5: 840
+     * ms against 42 ms, each with its own query)
+     */
+    @Test
+    public void lookupsOfOneNameAtOnceShareOneQuery() throws Exception {
+        resetIpv6Probe(false);
+        CountDownLatch release = new CountDownLatch(1);
+        FakeServer server = FakeServer.answeringWhenReleased("203.0.113.7", release);
+        PublicDnsResolver resolver = new PublicDnsResolver(Collections.singletonList(server));
+        String host = uniqueHost();
+        List<InetAddress> first = new ArrayList<>();
+        List<InetAddress> second = new ArrayList<>();
+        Thread thread1 = new Thread(() -> first.addAll(lookupQuietly(resolver, host)));
+        Thread thread2 = new Thread(() -> second.addAll(lookupQuietly(resolver, host)));
+
+        thread1.start();
+        assertTrue(server.asked.await(2, TimeUnit.SECONDS));
+        thread2.start();
+        // Long enough for the second lookup's own query to have reached the server
+        Thread.sleep(200);
+        release.countDown();
+        thread1.join(2_000);
+        thread2.join(2_000);
+
+        assertEquals(1, server.aQueries.get());
+        assertEquals(ipv4("203.0.113.7"), first);
+        assertEquals(ipv4("203.0.113.7"), second);
+    }
+
+    private static List<InetAddress> lookupQuietly(PublicDnsResolver resolver, String host) {
+        try {
+            return resolver.lookup(host);
+        } catch (UnknownHostException e) {
+            return Collections.emptyList();
+        }
+    }
+
+    /**
      * A name without addresses of a type (e.g. no AAAA) has none on the other server either: asking it cost each such lookup another
      * round trip, one per server
      */
@@ -199,24 +267,63 @@ public class PublicDnsResolverTest {
      * next server's lookup in its place)
      */
     private static final class FakeServer implements Resolver {
+        /**
+         * How long a silent one takes to time out
+         */
+        static final long SILENT_MS = 3_000;
         private final String mAddress;
+        /**
+         * Waited for before each answer, or its timeout when there's none: null, at once
+         */
+        private final CountDownLatch mRelease;
         volatile int queries;
+        final AtomicInteger aQueries = new AtomicInteger();
+        final CountDownLatch asked = new CountDownLatch(1);
 
-        private FakeServer(String address) {
+        private FakeServer(String address, CountDownLatch release) {
             mAddress = address;
+            mRelease = release;
         }
 
         static FakeServer failing() {
-            return new FakeServer(null);
+            return new FakeServer(null, null);
+        }
+
+        /**
+         * Gives no answer till its timeout (SILENT_MS) or till released
+         */
+        static FakeServer silent(CountDownLatch release) {
+            return new FakeServer(null, release);
         }
 
         static FakeServer answering(String address) {
-            return new FakeServer(address);
+            return new FakeServer(address, null);
+        }
+
+        /**
+         * Answers A once released, AAAA at once
+         */
+        static FakeServer answeringWhenReleased(String address, CountDownLatch release) {
+            return new FakeServer(address, release);
         }
 
         @Override
         public Message send(Message query) throws IOException {
             queries++;
+            boolean isA = query.getQuestion().getType() == Type.A;
+
+            if (isA) {
+                aQueries.incrementAndGet();
+                asked.countDown();
+            }
+
+            if (mRelease != null && (isA || mAddress == null)) {
+                try {
+                    mRelease.await(SILENT_MS, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    throw new InterruptedIOException("Cancelled");
+                }
+            }
 
             if (mAddress == null) {
                 throw new SocketTimeoutException("No answer");
