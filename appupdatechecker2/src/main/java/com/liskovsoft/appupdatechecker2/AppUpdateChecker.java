@@ -3,6 +3,9 @@ package com.liskovsoft.appupdatechecker2;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
+
+import androidx.annotation.Nullable;
+
 import com.liskovsoft.appupdatechecker2.core.AppDownloader;
 import com.liskovsoft.appupdatechecker2.core.AppDownloaderListener;
 import com.liskovsoft.appupdatechecker2.core.AppVersionChecker;
@@ -12,6 +15,8 @@ import com.liskovsoft.sharedutils.helpers.FileHelpers;
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.mylogger.Log;
 
+import java.io.File;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -135,10 +140,21 @@ public class AppUpdateChecker implements AppVersionCheckerListener, AppDownloade
     @Override
     public void onApkDownloaded(String path) {
         // Report it, or the listener waits forever (e.g. a broken file, or another package's apk)
-        if (!checkApk(path)) {
+        String problem = getApkProblem(path);
+
+        if (problem != null) {
             String msg = "Downloaded apk isn't an update of " + mContext.getPackageName();
-            Log.e(TAG, msg);
-            mListener.onUpdateError(new IllegalStateException(msg));
+            Log.e(TAG, msg + ": " + problem);
+            // The try that downloaded it failed after all
+            List<UpdateCheckException.Try> tries = new ArrayList<>(mDownloader.getLastTries());
+            IllegalStateException error = new IllegalStateException(problem);
+
+            if (!tries.isEmpty()) {
+                int last = tries.size() - 1;
+                tries.set(last, tries.get(last).withError(error, null));
+            }
+
+            mListener.onUpdateError(new UpdateCheckException(UpdateCheckException.STAGE_APK, msg, tries, mLatestVersionName, error));
             return;
         }
 
@@ -159,6 +175,12 @@ public class AppUpdateChecker implements AppVersionCheckerListener, AppDownloade
 
     @Override
     public void onDownloadError(Exception e) {
+        // With the version it was to download
+        if (e instanceof UpdateCheckException && ((UpdateCheckException) e).getVersionName() == null) {
+            UpdateCheckException error = (UpdateCheckException) e;
+            e = new UpdateCheckException(error.getStage(), error.getMessage(), error.getTries(), mLatestVersionName, error.getCause());
+        }
+
         mListener.onUpdateError(e);
     }
 
@@ -201,12 +223,33 @@ public class AppUpdateChecker implements AppVersionCheckerListener, AppDownloade
     /**
      * Checks the package is not broken
      */
-    @SuppressWarnings("deprecation")
     private boolean checkApk(String path) {
+        return getApkProblem(path) == null;
+    }
+
+    /**
+     * Why the file isn't an update of the app, e.g. "not an apk": null when it is
+     */
+    @Nullable
+    @SuppressWarnings("deprecation")
+    private String getApkProblem(String path) {
         if (!FileHelpers.isFreshFile(path, FRESH_TIME_MS)) {
-            return false;
+            File file = path != null ? new File(path) : null;
+
+            if (file == null || !file.exists()) {
+                return "no file";
+            }
+
+            // See FileHelpers#isFreshFile
+            return file.length() / 1024 < 1_000 ? "under 1 MB: " + file.length() + " bytes" :
+                    "older than " + FRESH_TIME_MS / 60_000 + " min";
         }
         PackageInfo archInfo = mContext.getPackageManager().getPackageArchiveInfo(path, 0);
-        return archInfo != null && mContext.getPackageName().equals(archInfo.packageName);
+
+        if (archInfo == null) {
+            return "not an apk: " + new File(path).length() + " bytes";
+        }
+
+        return mContext.getPackageName().equals(archInfo.packageName) ? null : "the apk of " + archInfo.packageName;
     }
 }

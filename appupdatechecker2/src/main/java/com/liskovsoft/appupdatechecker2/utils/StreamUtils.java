@@ -29,4 +29,19 @@ public class StreamUtils {
         
         return result.toString("UTF-8");
     }
+
+    /**
+     * Reads an InputStream to its end
+     */
+    public static byte[] inputStreamToBytes(InputStream is) throws IOException {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        byte[] buffer = new byte[BUFFER_SIZE];
+        int length;
+
+        while ((length = is.read(buffer)) != -1) {
+            result.write(buffer, 0, length);
+        }
+
+        return result.toByteArray();
+    }
 }

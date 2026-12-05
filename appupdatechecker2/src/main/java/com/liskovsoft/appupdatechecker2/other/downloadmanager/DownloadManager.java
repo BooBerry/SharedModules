@@ -4,6 +4,9 @@ import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.net.Uri;
+
+import androidx.annotation.Nullable;
+
 import com.liskovsoft.sharedutils.helpers.FileHelpers;
 import com.liskovsoft.sharedutils.helpers.MessageHelpers;
 import com.liskovsoft.sharedutils.mylogger.Log;
@@ -57,6 +60,14 @@ public final class DownloadManager {
     private long mRequestId;
     private InputStream mResponseStream;
     private int mTotalLen = 0;
+    /**
+     * Of the body, read to the file: as mTotalLen, but kept when the download is cut (see #isCut)
+     */
+    private long mReadBytes = -1;
+    private boolean mIsCut;
+    private int mResponseCode = -1;
+    @Nullable
+    private String mContentType;
     private Uri mFileUri;
     private static final long MAX_DOWN_TIME_MS = 60 * 1_000; // 1 minute
     private static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.114 Safari/537.36";
@@ -84,6 +95,11 @@ public final class DownloadManager {
         if (response == null || response.body() == null) {
             throw new IllegalStateException("Error: bad response");
         }
+
+        // What answered: a failed download's report tells a 404 or a captive portal's page from the network failing
+        mResponseCode = response.code();
+        MediaType contentType = response.body().contentType();
+        mContentType = contentType != null ? contentType.toString() : response.header("Content-Type");
 
         mResponseStream = new BufferedInputStream(response.body().byteStream());
 
@@ -184,9 +200,15 @@ public final class DownloadManager {
 
                 if (System.currentTimeMillis() - downStartTimeMs > MAX_DOWN_TIME_MS) {
                     // Oops. Downloading is taken too much time. Cancelling...
+                    mReadBytes = totalLen;
+                    mIsCut = true;
                     totalLen = 0;
                     break;
                 }
+            }
+
+            if (!mIsCut) {
+                mReadBytes = totalLen;
             }
 
             mTotalLen = totalLen;
@@ -246,6 +268,11 @@ public final class DownloadManager {
 
     public long enqueue(MyRequest request) {
         mFileUri = null;
+        mTotalLen = 0;
+        mReadBytes = -1;
+        mIsCut = false;
+        mResponseCode = -1;
+        mContentType = null;
         mRequest = request;
         mRequestId = new Random().nextLong();
 
@@ -291,6 +318,42 @@ public final class DownloadManager {
 
     public InputStream getStreamForDownloadedFile(long requestId) {
         return mResponseStream;
+    }
+
+    /**
+     * Of the server's answer to the last request, -1 when none came
+     */
+    public int getResponseCode() {
+        return mResponseCode;
+    }
+
+    /**
+     * Of the server's answer to the last request, null when none came or it had none
+     */
+    @Nullable
+    public String getContentType() {
+        return mContentType;
+    }
+
+    /**
+     * Of the body written to the file (see MyRequest#setDestinationUri), -1 when none was: the bytes written when it was cut
+     */
+    public long getReadBytes() {
+        return mReadBytes;
+    }
+
+    /**
+     * The download to the file took over a minute and was stopped: its size is 0 (see #getSizeForDownloadedFile)
+     */
+    public boolean isCut() {
+        return mIsCut;
+    }
+
+    /**
+     * The longest a download to a file may take (see #isCut)
+     */
+    public static long getMaxDownloadTimeMs() {
+        return MAX_DOWN_TIME_MS;
     }
 
     private boolean isNetworkAvailable() {

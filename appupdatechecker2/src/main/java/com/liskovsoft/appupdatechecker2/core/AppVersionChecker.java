@@ -5,7 +5,11 @@ import android.content.Intent;
 import android.content.pm.PackageManager.NameNotFoundException;
 import android.net.Uri;
 import android.os.AsyncTask;
+import android.os.SystemClock;
 
+import androidx.annotation.Nullable;
+
+import com.liskovsoft.appupdatechecker2.UpdateCheckException;
 import com.liskovsoft.appupdatechecker2.other.downloadmanager.DownloadManager;
 import com.liskovsoft.appupdatechecker2.other.downloadmanager.DownloadManager.MyRequest;
 import com.liskovsoft.sharedutils.helpers.DeviceHelpers;
@@ -16,7 +20,9 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Iterator;
@@ -268,7 +274,15 @@ public class AppVersionChecker {
     private GetVersionJsonTask mJsonUpdateTask;
 
     private class GetVersionJsonTask extends AsyncTask<Uri[], Integer, JSONObject> {
-        private Exception mLastException;
+        /**
+         * Each URL tried, in order: what a failed check reports (see UpdateCheckException)
+         */
+        private final List<UpdateCheckException.Try> mTries = new ArrayList<>();
+        /**
+         * Of the manifest read: its start is reported when it isn't one after all (see #onPostExecute)
+         */
+        @Nullable
+        private String mBody;
 
         @Override
         protected void onProgressUpdate(Integer... values) {
@@ -295,25 +309,50 @@ public class AppVersionChecker {
             return jo;
         }
 
-        private JSONObject getJSON(Uri urlStr) {
-            JSONObject jo = null;
+        private JSONObject getJSON(Uri url) {
+            long startMs = SystemClock.elapsedRealtime();
+            DownloadManager manager = null;
+            String body = null;
+            long bytes = -1;
+
             try {
-                DownloadManager manager = new DownloadManager(mContext);
-                MyRequest request = new MyRequest(urlStr);
+                manager = new DownloadManager(mContext);
+                MyRequest request = new MyRequest(url);
                 long reqId = manager.enqueue(request);
 
-                InputStream content = manager.getStreamForDownloadedFile(reqId);
-                jo = new JSONObject(StreamUtils.inputStreamToString(content));
+                try (InputStream content = manager.getStreamForDownloadedFile(reqId)) {
+                    if (content == null) {
+                        throw new IOException("No response body");
+                    }
+
+                    byte[] data = StreamUtils.inputStreamToBytes(content);
+                    bytes = data.length;
+                    body = new String(data, StandardCharsets.UTF_8);
+                }
+
+                JSONObject jo = new JSONObject(body);
+                mTries.add(newTry(url, startMs, manager, bytes, null, null));
+                mBody = body;
+
+                return jo;
             } catch (final Exception ex) {
                 // IllegalStateException | IllegalArgumentException | JSONException | SocketTimeoutException |
                 // SocketException | StreamResetException | SSLException | ProtocolException
                 Log.e(TAG, ex.getMessage(), ex);
-                mLastException = ex;
+                // A body read that isn't JSON: its start tells what answered (e.g. a captive portal's page, a 404's text)
+                mTries.add(newTry(url, startMs, manager, bytes, UpdateCheckException.bodyStart(body), ex));
             } finally {
                 publishProgress(100);
             }
 
-            return jo;
+            return null;
+        }
+
+        private UpdateCheckException.Try newTry(Uri url, long startMs, @Nullable DownloadManager manager, long bytes,
+                                                @Nullable String bodyStart, @Nullable Throwable error) {
+            return new UpdateCheckException.Try(url.toString(), SystemClock.elapsedRealtime() - startMs,
+                    manager != null ? manager.getResponseCode() : -1, manager != null ? manager.getContentType() : null, bytes,
+                    bodyStart, error);
         }
 
         @Override
@@ -324,10 +363,14 @@ public class AppVersionChecker {
                 } catch (final JSONException e) {
                     String msg = "Error in JSON version file.";
                     Log.e(TAG, msg, e);
-                    mListener.onCheckError(new IllegalStateException(msg));
+                    // JSON, but not a manifest: the try that read it failed after all
+                    List<UpdateCheckException.Try> tries = new ArrayList<>(mTries);
+                    int last = tries.size() - 1;
+                    tries.set(last, tries.get(last).withError(e, UpdateCheckException.bodyStart(mBody)));
+                    mListener.onCheckError(new UpdateCheckException(UpdateCheckException.STAGE_MANIFEST, msg, tries, null));
                 }
             } else {
-                mListener.onCheckError(mLastException != null ? mLastException : new Exception("Unknown error. JSON content is null"));
+                mListener.onCheckError(new UpdateCheckException(UpdateCheckException.STAGE_MANIFEST, "Update manifest not read", mTries, null));
             }
 
             mInProgress = false;
