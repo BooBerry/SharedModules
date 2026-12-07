@@ -1,0 +1,17 @@
+# A SOCKS5 proxy with username/password auth (RFC 1929), for OkHttpManagerTest. Built and started by the test itself
+# (see Socks5ProxyContainer): nothing to run by hand.
+#
+# The user and password come from PROXY_USER / PROXY_PASSWORD, generated per run. The proxy exits on its own after
+# PROXY_MAX_LIFE_S (coreutils timeout), so a container whose test JVM was killed before its teardown doesn't linger: it is
+# started with --rm.
+FROM docker.io/library/debian:bookworm-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends microsocks \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PROXY_USER=test PROXY_PASSWORD=test PROXY_MAX_LIFE_S=900
+
+EXPOSE 1080
+
+ENTRYPOINT ["/bin/sh", "-c", "exec timeout \"$PROXY_MAX_LIFE_S\" microsocks -i 0.0.0.0 -p 1080 -u \"$PROXY_USER\" -P \"$PROXY_PASSWORD\""]

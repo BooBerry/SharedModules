@@ -1379,7 +1379,12 @@ public final class Helpers {
             return defaultValue;
         }
 
-        return Long.parseLong(numString);
+        // As parseInt: digits alone may still be out of range (20 or more)
+        try {
+            return Long.parseLong(numString);
+        } catch (NumberFormatException e) {
+            return defaultValue;
+        }
     }
 
     public static float parseFloat(String numString) {
