@@ -143,7 +143,9 @@ public class OkHttpManager {
             return client.newCall(okHttpRequest).execute();
         } catch (IOException ex) {
             Log.e(TAG, ex.getMessage()); // network error
-            throw new IllegalStateException("Interrupted OkHttp request to " + okHttpRequest.url(), ex);
+            // Its URL names the host what the user is told names (see ConnectionErrors#describeWithHost), not its query (keys, ids)
+            throw new IllegalStateException("Interrupted OkHttp request to "
+                    + okHttpRequest.url().newBuilder().query(null).fragment(null).build(), ex);
         }
     }
 

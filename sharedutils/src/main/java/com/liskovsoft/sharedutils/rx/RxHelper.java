@@ -34,6 +34,51 @@ import java.util.concurrent.TimeUnit;
  */
 public class RxHelper {
     private static final String TAG = RxHelper.class.getSimpleName();
+    /**
+     * Of a source that gave nothing (see fromCallable): the error's message, followed by why when it's known (see NoResultReason)
+     */
+    public static final String NULL_RESULT = "fromNullable result is null";
+    /**
+     * Why the last request on a thread gave nothing, e.g. "HTTP 429 (www.youtube.com)": set by the requests' layer (see
+     * RetrofitHelper), null for none
+     */
+    private static volatile @Nullable NoResultReason sNoResultReason;
+
+    /**
+     * Why a request on this thread gave nothing to read and from which host, as the requests' layer knows it (see
+     * RetrofitHelper#takeFailureReason): an HTTP error or a refused connection. Null when the requests answered (an empty result is
+     * one), or none was made. Taken once.
+     */
+    public interface NoResultReason {
+        @Nullable
+        String take();
+    }
+
+    /**
+     * A source that gives nothing says why after NULL_RESULT, e.g. "fromNullable result is null: HTTP 429 (www.youtube.com)": the
+     * messages shown said nothing of the server that refused (electriceel#157)
+     */
+    public static void setNoResultReason(@Nullable NoResultReason reason) {
+        sNoResultReason = reason;
+    }
+
+    /**
+     * NULL_RESULT, with why after it when it's known: the code that tells an empty result by NULL_RESULT still does
+     */
+    private static String nullResultMessage(String prefix) {
+        NoResultReason source = sNoResultReason;
+        String reason = source != null ? source.take() : null;
+
+        return reason != null ? prefix + ": " + reason : prefix;
+    }
+
+    private static void clearNoResultReason() {
+        NoResultReason source = sNoResultReason;
+
+        if (source != null) {
+            source.take();
+        }
+    }
     private static @Nullable Scheduler sCachedScheduler;
     private static volatile @Nullable ThreadPoolExecutor sCachedExecutor;
     /**
@@ -320,7 +365,11 @@ public class RxHelper {
     }
 
     public static <T> Observable<T> create(ObservableOnSubscribe<T> source) {
-        return setup(createCancellable(source));
+        // Of a task before on this pooled thread: a source that gives nothing says why of its own requests only (see NoResultReason)
+        return setup(createCancellable(emitter -> {
+            clearNoResultReason();
+            source.subscribe(emitter);
+        }));
     }
 
     public static <T> Observable<T> createLong(ObservableOnSubscribe<T> source) {
@@ -377,16 +426,19 @@ public class RxHelper {
 
     private static <T> ObservableOnSubscribe<T> nullableSource(Callable<T> callback) {
         return emitter -> {
+            // Of a task before on this thread
+            clearNoResultReason();
             T result = callback.call();
 
             if (result != null) {
                 emitter.onNext(result);
                 emitter.onComplete();
             } else {
+                String message = nullResultMessage(NULL_RESULT);
                 // Be aware of OnErrorNotImplementedException exception if error handler not implemented!
                 // Essential part to notify about problems. Don't remove!
-                onError(emitter, "fromNullable result is null");
-                Log.e(TAG, "fromNullable result is null");
+                onError(emitter, message);
+                Log.e(TAG, message);
             }
         };
     }
@@ -395,6 +447,8 @@ public class RxHelper {
     private static <T> Observable<T> fromMultiNullable(Callable<T>... callbacks) {
         return create(emitter -> {
             boolean success = false;
+            // Of a task before on this thread
+            clearNoResultReason();
             for (Callable<T> callback : callbacks) {
                 T result = callback.call();
 
@@ -409,8 +463,9 @@ public class RxHelper {
             } else {
                 // Be aware of OnErrorNotImplementedException exception if error handler not implemented!
                 // Essential part to notify about problems. Don't remove!
-                onError(emitter, "fromMultiNullable result is null");
-                Log.e(TAG, "fromMultiNullable result is null");
+                String message = nullResultMessage("fromMultiNullable result is null");
+                onError(emitter, message);
+                Log.e(TAG, message);
             }
         });
     }
