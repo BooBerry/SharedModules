@@ -57,8 +57,11 @@ public class WeakHashSet<T> {
                 if (mIsStopped)
                     break;
 
-                if (reference.get() != null) {
-                    onItem.onItem(reference.get());
+                // Read once: a GC between two reads clears it, and the second one is null
+                T item = reference.get();
+
+                if (item != null) {
+                    onItem.onItem(item);
                 }
             }
         } finally {
@@ -86,8 +89,11 @@ public class WeakHashSet<T> {
         List<T> result = new ArrayList<>();
 
         for (WeakReference<T> reference : mWeakReferences) {
-            if (reference.get() != null) {
-                result.add(reference.get());
+            // Read once, as in forEach
+            T item = reference.get();
+
+            if (item != null) {
+                result.add(item);
             }
         }
 
