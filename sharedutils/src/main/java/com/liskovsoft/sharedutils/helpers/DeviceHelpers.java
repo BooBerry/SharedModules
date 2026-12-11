@@ -24,10 +24,11 @@ public final class DeviceHelpers {
     private static Boolean isTV = null;
     private static Boolean isFireTV = null;
     private static int sMaxHeapMemoryMB = -1;
-    private static Boolean sIsVP9Supported;
-    private static Boolean sIsAV1Supported;
-    private static int sVP9MaxHeight;
-    private static int sAV1MaxHeight;
+    // volatile: filled on a background thread at the start too (see prefetchCodecCapabilities), each one once with its final value
+    private static volatile Boolean sIsVP9Supported;
+    private static volatile Boolean sIsAV1Supported;
+    private static volatile int sVP9MaxHeight;
+    private static volatile int sAV1MaxHeight;
     private static long sCachedRamSize = -1;
 
     /**
@@ -290,27 +291,31 @@ public final class DeviceHelpers {
             return false;
         }
 
-        if (sVP9MaxHeight == 0) { // not initialized
+        int maxHeight = sVP9MaxHeight;
+
+        if (maxHeight == 0) { // not initialized
             // TV capabilities sometimes are limited to the screen resolution not real decoder support
             switch (Build.MODEL) {
                 // FHD devices with fake 2K support
                 case "AFTSSS": // fire tv stick 3th gen
                 case "Chromecast HD":
-                    sVP9MaxHeight = 1080;
+                    maxHeight = 1080;
                     break;
                 // FHD tvs capable 4K
                 case "MiTV-AXSO0":
                 case "VIDAA_TV":
                 case "PATH_7XPRO":
-                    sVP9MaxHeight = 2160;
+                    maxHeight = 2160;
                     break;
                 default:
-                    sVP9MaxHeight = getCodecMaxHeight(MIME_VP9);
+                    maxHeight = getCodecMaxHeight(MIME_VP9);
                     break;
             }
+
+            sVP9MaxHeight = maxHeight;
         }
 
-        return height <= sVP9MaxHeight;
+        return height <= maxHeight;
     }
 
     public static boolean isAV1ResolutionSupported(int height) {
@@ -318,17 +323,35 @@ public final class DeviceHelpers {
             return false;
         }
 
-        if (sAV1MaxHeight == 0) { // not initialized
-            sAV1MaxHeight = getCodecMaxHeight(MIME_AV1);
+        int maxHeight = sAV1MaxHeight;
+
+        if (maxHeight == 0) { // not initialized
+            maxHeight = getCodecMaxHeight(MIME_AV1);
 
             // On Rockchip (and some others) av1 codec info is bugged.
             // Reported max resolution is 360p.
-            if (sAV1MaxHeight > 0 && sAV1MaxHeight < 1080) {
-                sAV1MaxHeight = 2160;
+            if (maxHeight > 0 && maxHeight < 1080) {
+                maxHeight = 2160;
             }
+
+            // Set once, corrected: set twice, another thread (see prefetchCodecCapabilities) could read the 360p between the two, and
+            // take AV1 1080p for unsupported
+            sAV1MaxHeight = maxHeight;
         }
 
-        return height <= sAV1MaxHeight;
+        return height <= maxHeight;
+    }
+
+    /**
+     * Fills the codec support caches above off the main thread (e.g. at the app's start). The first video's player asks for them on
+     * the main thread (its default formats, see the app's PlayerData), and building the device's codec list there, which Android does
+     * once a process, froze the player as it opened.
+     */
+    public static void prefetchCodecCapabilities() {
+        isVP9Supported();
+        isVP9ResolutionSupported(1);
+        isAV1Supported();
+        isAV1ResolutionSupported(1);
     }
 
     /**

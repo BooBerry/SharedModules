@@ -16,6 +16,8 @@ public class LocaleUpdater {
     private final GlobalPreferences mPrefs;
     private final Context mContext;
     private static final String[] LANG_COUNTRY_CODES = {
+            // Simplified Chinese: zh with another country (e.g. US, GB, AU) is Traditional on Android 7+, which matches by script
+            "zh_CN",
             "zh_TW", // Traditional Chinese - Taiwan
             "zh_HK", // Traditional Chinese - Hong Kong
             "pt_BR", // Brazilian Portuguese

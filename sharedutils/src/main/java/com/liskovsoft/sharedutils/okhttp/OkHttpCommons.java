@@ -275,6 +275,8 @@ final class OkHttpCommons {
         // Resolves the proxy host on the caller's thread: the client is first made on the main thread at startup (NetworkOnMainThreadException).
         // It also freezes the proxy for the client's lifetime. OkHttp's default ProxySelector reads the same system props at each connection.
         //setupProxy(okBuilder); // proxy configured in system props
+        // The proxy's login, from the same system props (OkHttp doesn't ask java.net.Authenticator for an HTTP proxy's)
+        okBuilder.proxyAuthenticator(ProxyAuthenticator.INSTANCE);
         setupConnectionFix(okBuilder);
         setupConnectionParams(okBuilder);
         configureToIgnoreCertificate(okBuilder);

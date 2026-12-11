@@ -136,7 +136,8 @@ final class OkHttpDohResolver implements Resolver {
     /**
      * One connection pool for every server: a switch of the settings makes new resolvers
      */
-    private static OkHttpClient getBaseClient() {
+    @VisibleForTesting
+    static OkHttpClient getBaseClient() {
         if (sBaseClient == null) {
             synchronized (OkHttpDohResolver.class) {
                 if (sBaseClient == null) {
@@ -146,6 +147,8 @@ final class OkHttpDohResolver implements Resolver {
                             // An answer comes from the server asked, or none does
                             .followRedirects(false)
                             .followSslRedirects(false)
+                            // Through the app's proxy, as the app's own client: its login too (see OkHttpCommons#setupBuilder)
+                            .proxyAuthenticator(ProxyAuthenticator.INSTANCE)
                             .build();
                 }
             }
