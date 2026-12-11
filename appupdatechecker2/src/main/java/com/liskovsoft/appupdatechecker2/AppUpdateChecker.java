@@ -1,6 +1,7 @@
 package com.liskovsoft.appupdatechecker2;
 
 import android.content.Context;
+import android.os.Build;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
 
@@ -40,7 +41,14 @@ public class AppUpdateChecker implements AppVersionCheckerListener, AppDownloade
     public AppUpdateChecker(Context context, AppUpdateCheckerListener listener, int minApkSizeBytes) {
         Log.d(TAG, "Starting...");
 
-        FileHelpers.checkCachePermissions(context); // should be an Activity context
+        // Only where it may have to ask for the storage permission (Android 6 and before, see FileHelpers#checkCachePermissions).
+        // Elsewhere it asks for nothing, and its look at the external cache dir is a call to the system's storage service on the
+        // caller's thread: the main one, as the app starts. electriceel G1VTVZX2 #1-#3: three "isn't responding" exits in 65 s on a
+        // TCL TV (Android 14), each with the main thread in StorageManager.mkdirs under this constructor. The download makes its
+        // own dir on its own thread (see AppDownloader).
+        if (Build.VERSION.SDK_INT <= 23) {
+            FileHelpers.checkCachePermissions(context); // should be an Activity context
+        }
 
         mContext = context.getApplicationContext();
         mListener = listener;

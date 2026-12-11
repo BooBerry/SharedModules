@@ -93,6 +93,12 @@ object CronetManager {
     }
 
     /**
+     * The engine when it's made already, null when it isn't: not made for the asking, as getEngine does (see CronetHostWarmUp)
+     */
+    @JvmStatic
+    fun peekEngine(): CronetEngine? = engine
+
+    /**
      * Under the lock
      */
     private fun makeEngine(context: Context): CronetEngine? {

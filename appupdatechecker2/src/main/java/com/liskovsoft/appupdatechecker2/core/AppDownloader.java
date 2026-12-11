@@ -136,7 +136,8 @@ public class AppDownloader {
                             path = destination.getPath();
                         } else { // do cleanup
                             if (manager.isCut()) {
-                                error = new IllegalStateException("Cut after " + DownloadManager.getMaxDownloadTimeMs() / 1_000 + " s: " +
+                                // Why, and how far it got: "Cut, 25 KB/s or less after 61 s: 1433600 bytes"
+                                error = new IllegalStateException("Cut, " + manager.getCutReason() + ": " +
                                         manager.getReadBytes() + " bytes");
                             } else {
                                 error = new IllegalStateException("Too small for an apk: " + size + " bytes, over " + mMinApkSizeBytes +

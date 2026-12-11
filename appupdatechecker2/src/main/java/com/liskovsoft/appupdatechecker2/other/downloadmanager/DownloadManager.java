@@ -69,7 +69,24 @@ public final class DownloadManager {
     @Nullable
     private String mContentType;
     private Uri mFileUri;
-    private static final long MAX_DOWN_TIME_MS = 60 * 1_000; // 1 minute
+    /**
+     * The longest a download to a file may take, whatever its pace (see #isToCut)
+     */
+    private static final long MAX_DOWN_TIME_MS = 15 * 60 * 1_000;
+    /**
+     * A download is first judged by its pace this long after it began, and cut when it came slower than MIN_BYTES_PER_SECOND all in
+     * all (see #isToCut): one that crawls, not one that's merely slow. It was cut at a minute whatever it had read: a 40 MB APK
+     * never came on a line under 5.5 Mbps, and each try began at zero again. electriceel 5TPG8ZKT #1-#3 and HEXKTBTN #1 (China, 6-10 MB
+     * read at 0.8-1.3 Mbps), ZN893J9B #111 (UK, 40.4 MB at 4.9 Mbps, a megabyte short), 7QTBFA8C #7 (India, 10.9 MB at 1.4 Mbps): six
+     * downloads cut on four devices, every one still reading. A request that stops reading altogether ends on its read timeout.
+     */
+    private static final long SLOW_DOWN_CHECK_MS = 60 * 1_000;
+    private static final long MIN_BYTES_PER_SECOND = 25 * 1024;
+    /**
+     * Why the download was cut (see #isCut), e.g. "25 KB/s or less after 60 s", null when it wasn't
+     */
+    @Nullable
+    private String mCutReason;
     private static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.114 Safari/537.36";
     private static final String ACCEPT_CONTENT = "*/*";
     private final Map<String, String> mHeaders = new HashMap<>();
@@ -198,10 +215,13 @@ public final class DownloadManager {
                 totalLen += len1;
                 fos.write(buffer, 0, len1);
 
-                if (System.currentTimeMillis() - downStartTimeMs > MAX_DOWN_TIME_MS) {
+                String cutReason = describeCut(System.currentTimeMillis() - downStartTimeMs, totalLen);
+
+                if (cutReason != null) {
                     // Oops. Downloading is taken too much time. Cancelling...
                     mReadBytes = totalLen;
                     mIsCut = true;
+                    mCutReason = cutReason;
                     totalLen = 0;
                     break;
                 }
@@ -354,6 +374,31 @@ public final class DownloadManager {
      */
     public static long getMaxDownloadTimeMs() {
         return MAX_DOWN_TIME_MS;
+    }
+
+    /**
+     * Why the download was cut (see #isCut): what it's told with. Null when it wasn't.
+     */
+    @Nullable
+    public String getCutReason() {
+        return mCutReason;
+    }
+
+    /**
+     * Why a download that has read so much in so long is cut (see #getCutReason), null when it goes on: it crawls (see SLOW_DOWN_CHECK_MS), or took
+     * MAX_DOWN_TIME_MS. One that reads at a fair pace is left to end.
+     */
+    @Nullable
+    static String describeCut(long elapsedMs, long readBytes) {
+        if (elapsedMs > MAX_DOWN_TIME_MS) {
+            return "not done after " + MAX_DOWN_TIME_MS / 60_000 + " min";
+        }
+
+        if (elapsedMs > SLOW_DOWN_CHECK_MS && readBytes * 1_000 / elapsedMs < MIN_BYTES_PER_SECOND) {
+            return MIN_BYTES_PER_SECOND / 1024 + " KB/s or less after " + elapsedMs / 1_000 + " s";
+        }
+
+        return null;
     }
 
     private boolean isNetworkAvailable() {
