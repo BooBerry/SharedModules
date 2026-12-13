@@ -20,6 +20,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 public class AppUpdateChecker implements AppVersionCheckerListener, AppDownloaderListener {
     private static final String TAG = AppUpdateChecker.class.getSimpleName();
@@ -31,6 +32,7 @@ public class AppUpdateChecker implements AppVersionCheckerListener, AppDownloade
     private final AppUpdateCheckerListener mListener;
     private final SettingsManager mSettingsManager;
     private List<String> mChangeLog;
+    private Map<String, List<String>> mChangelogByVersion;
     private String mLatestVersionName;
     private int mLatestVersionNumber;
 
@@ -119,17 +121,19 @@ public class AppUpdateChecker implements AppVersionCheckerListener, AppDownloade
     }
 
     @Override
-    public void onChangelogReceived(boolean isLatestVersion, String latestVersionName, int latestVersionNumber, List<String> changelog, Uri[] downloadUris) {
+    public void onChangelogReceived(boolean isLatestVersion, String latestVersionName, int latestVersionNumber, List<String> changelog,
+                                    Map<String, List<String>> changelogByVersion, Uri[] downloadUris) {
         if (!isLatestVersion) {
             if (downloadUris != null) {
                 mChangeLog = changelog;
+                mChangelogByVersion = changelogByVersion;
                 mLatestVersionName = latestVersionName;
                 mLatestVersionNumber = latestVersionNumber;
 
                 // By the name: versions can share a versionCode (see AppVersionChecker)
                 if (Helpers.equals(latestVersionName, mSettingsManager.getLatestVersionName()) &&
                         checkApk(mSettingsManager.getApkPath())) {
-                    mListener.onUpdateFound(latestVersionName, changelog, mSettingsManager.getApkPath());
+                    mListener.onUpdateFound(latestVersionName, changelog, changelogByVersion, mSettingsManager.getApkPath());
                 } else {
                     mDownloader.download(downloadUris);
                 }
@@ -173,7 +177,7 @@ public class AppUpdateChecker implements AppVersionCheckerListener, AppDownloade
         Log.d(TAG, "App update received. Apk path: " + path);
         Log.d(TAG, "App update received. Changelog: " + mChangeLog);
 
-        mListener.onUpdateFound(mLatestVersionName, mChangeLog, path);
+        mListener.onUpdateFound(mLatestVersionName, mChangeLog, mChangelogByVersion, path);
     }
 
     @Override

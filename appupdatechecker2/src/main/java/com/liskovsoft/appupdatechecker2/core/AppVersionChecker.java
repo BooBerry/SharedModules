@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map.Entry;
 import java.util.TreeMap;
@@ -117,6 +118,8 @@ public class AppVersionChecker {
     private void triggerFromJson(JSONObject jo) throws JSONException {
 
         final ArrayList<String> changelog = new ArrayList<String>();
+        // The same changes, each version's apart under its name, in the same order
+        final LinkedHashMap<String, List<String>> changelogByVersion = new LinkedHashMap<>();
 
         // keep a sorted map of versionName to the version information objects.
         // Most recent is at the top.
@@ -175,13 +178,13 @@ public class AppVersionChecker {
 
         if (comparison > 0) {
             Log.d(TAG, "We're newer than the latest published version (" + latestVersionName + "). Living in the future...");
-            mListener.onChangelogReceived(true, latestVersionName, latestVersionNumber, null, downloadUrls);
+            mListener.onChangelogReceived(true, latestVersionName, latestVersionNumber, null, null, downloadUrls);
             return;
         }
 
         if (comparison == 0) {
             Log.d(TAG, "We're at the latest version (" + mCurrentVersionName + ")");
-            mListener.onChangelogReceived(true, latestVersionName, latestVersionNumber, null, downloadUrls);
+            mListener.onChangelogReceived(true, latestVersionName, latestVersionNumber, null, null, downloadUrls);
             return;
         }
 
@@ -196,14 +199,22 @@ public class AppVersionChecker {
             }
 
             if (versionChangelog != null) {
+                final List<String> versionChanges = new ArrayList<>();
                 final int len = versionChangelog.length();
                 for (int i = 0; i < len; i++) {
-                    changelog.add(versionChangelog.getString(i));
+                    versionChanges.add(versionChangelog.getString(i));
+                }
+
+                changelog.addAll(versionChanges);
+
+                // A version without changes has no heading of its own
+                if (!versionChanges.isEmpty()) {
+                    changelogByVersion.put(version.getKey(), versionChanges);
                 }
             }
         }
 
-        mListener.onChangelogReceived(false, latestVersionName, latestVersionNumber, changelog, downloadUrls);
+        mListener.onChangelogReceived(false, latestVersionName, latestVersionNumber, changelog, changelogByVersion, downloadUrls);
     }
 
     /**
