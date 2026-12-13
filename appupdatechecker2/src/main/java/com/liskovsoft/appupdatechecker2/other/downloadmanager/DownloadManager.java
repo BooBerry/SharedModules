@@ -15,6 +15,7 @@ import okhttp3.Interceptor;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.OkHttpClient.Builder;
+import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
@@ -32,6 +33,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
@@ -68,6 +70,10 @@ public final class DownloadManager {
     private int mResponseCode = -1;
     @Nullable
     private String mContentType;
+    /**
+     * Of the server's answer to the last request: the file's size, -1 when it didn't say
+     */
+    private long mContentLength = -1;
     private Uri mFileUri;
     /**
      * The longest a download to a file may take, whatever its pace (see #isToCut)
@@ -82,6 +88,13 @@ public final class DownloadManager {
      */
     private static final long SLOW_DOWN_CHECK_MS = 60 * 1_000;
     private static final long MIN_BYTES_PER_SECOND = 25 * 1024;
+    /**
+     * A download still going on one connection this long after it began reads the rest over several (see RangeDownloader), if the
+     * server gave the file's size and answers ranges: the connections' paces may add up where the one's didn't make it. Where it
+     * can't, the pace judgment above is the one connection's, as before. The judgment of the connections' pace is theirs, after the
+     * same SLOW_DOWN_CHECK_MS (see #describeParallelCut).
+     */
+    private static final long PARALLEL_AFTER_MS = 60 * 1_000;
     /**
      * Why the download was cut (see #isCut), e.g. "25 KB/s or less after 60 s", null when it wasn't
      */
@@ -117,6 +130,7 @@ public final class DownloadManager {
         mResponseCode = response.code();
         MediaType contentType = response.body().contentType();
         mContentType = contentType != null ? contentType.toString() : response.header("Content-Type");
+        mContentLength = response.body().contentLength();
 
         mResponseStream = new BufferedInputStream(response.body().byteStream());
 
@@ -211,11 +225,22 @@ public final class DownloadManager {
             byte[] buffer = new byte[1024];
             int len1;
             int totalLen = 0;
+            boolean parallelTried = false;
             while ((len1 = is.read(buffer)) != -1) {
                 totalLen += len1;
                 fos.write(buffer, 0, len1);
 
-                String cutReason = describeCut(System.currentTimeMillis() - downStartTimeMs, totalLen);
+                long elapsedMs = System.currentTimeMillis() - downStartTimeMs;
+
+                if (!parallelTried && elapsedMs > PARALLEL_AFTER_MS) {
+                    parallelTried = true;
+
+                    if (readRestInParallel(is, destination, totalLen, downStartTimeMs)) {
+                        return destination;
+                    }
+                }
+
+                String cutReason = describeCut(elapsedMs, totalLen);
 
                 if (cutReason != null) {
                     // Oops. Downloading is taken too much time. Cancelling...
@@ -240,6 +265,73 @@ public final class DownloadManager {
         }
 
         return destination;
+    }
+
+    /**
+     * The rest of the file read over several connections (see RangeDownloader), from where the one connection got to. It's tried once,
+     * when the download has taken PARALLEL_AFTER_MS.
+     *
+     * @param is        the one connection's: let go of when the server answered a range with its bytes
+     * @param readBytes written to the file by the one connection
+     * @return whether the download ended here: done (see #getReadBytes), or cut (see #isCut). False when it isn't tried (the server
+     * didn't say the file's size, or the rest is short) or can't be (the server doesn't answer ranges): the one connection goes on.
+     * @throws IllegalStateException when even one connection of the last stage failed: the file has what was read, see #getReadBytes
+     */
+    private boolean readRestInParallel(InputStream is, Uri destination, long readBytes, long downStartTimeMs) {
+        if (mContentLength <= 0 || mContentLength > Integer.MAX_VALUE || !RangeDownloader.worthSplitting(mContentLength - readBytes)) {
+            return false;
+        }
+
+        long parallelStartMs = System.currentTimeMillis();
+        // One connection to each request (HTTP/1.1; HTTP/2 would carry all of them on one) and none of the progress interceptor's
+        OkHttpClient client = OkHttpManager.instance().getClient().newBuilder()
+                .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                .build();
+        RangeDownloader rest = new RangeDownloader(client, mRequest.mDownloadUri.toString(), mHeaders, new File(destination.getPath()),
+                mContentLength, (writtenBytes, connections) -> {
+            long nowMs = System.currentTimeMillis();
+            String reason = describeParallelCut(nowMs - downStartTimeMs, nowMs - parallelStartMs, writtenBytes);
+
+            return reason != null ? reason + " on " + connections + (connections == 1 ? " connection" : " connections") : null;
+        });
+
+        if (!rest.start(readBytes)) {
+            Log.d(TAG, "The server doesn't answer ranges, going on with one connection: %s", rest.getTrail());
+            return false;
+        }
+
+        Log.d(TAG, "Reading the last %s bytes of %s over %s connections after %s s", mContentLength - readBytes, mContentLength,
+                RangeDownloader.CONNECTIONS[0], (parallelStartMs - downStartTimeMs) / 1_000);
+        // The server answers ranges: the one connection isn't needed any more
+        FileHelpers.closeStream(is);
+
+        String cutReason;
+
+        try {
+            cutReason = rest.finish();
+        } catch (RuntimeException e) {
+            mReadBytes = readBytes + rest.getWritten();
+            Log.d(TAG, "The last connection failed (%s): %s", e.getMessage(), rest.getTrail());
+            // It has holes where the ranges that weren't read go
+            FileHelpers.delete(destination.getPath());
+            throw e;
+        }
+
+        if (!rest.getTrail().isEmpty()) {
+            Log.d(TAG, "Connections that failed on the way: %s", rest.getTrail());
+        }
+
+        if (cutReason != null) {
+            mReadBytes = readBytes + rest.getWritten();
+            mIsCut = true;
+            mCutReason = cutReason;
+            mTotalLen = 0;
+        } else {
+            mReadBytes = mContentLength;
+            mTotalLen = (int) mContentLength;
+        }
+
+        return true;
     }
 
     //private Uri streamToFile(InputStream is, Uri destination) {
@@ -293,6 +385,8 @@ public final class DownloadManager {
         mIsCut = false;
         mResponseCode = -1;
         mContentType = null;
+        mContentLength = -1;
+        mCutReason = null;
         mRequest = request;
         mRequestId = new Random().nextLong();
 
@@ -363,7 +457,7 @@ public final class DownloadManager {
     }
 
     /**
-     * The download to the file took over a minute and was stopped: its size is 0 (see #getSizeForDownloadedFile)
+     * The download to the file was stopped, by its pace or its time (see #getCutReason): its size is 0 (see #getSizeForDownloadedFile)
      */
     public boolean isCut() {
         return mIsCut;
@@ -399,6 +493,24 @@ public final class DownloadManager {
         }
 
         return null;
+    }
+
+    /**
+     * As #describeCut, for the download that went on over several connections (see #readRestInParallel): MAX_DOWN_TIME_MS is of the
+     * whole download, and the pace is the connections' together over the time they've read, judged after SLOW_DOWN_CHECK_MS of
+     * their own: they weren't cut at the one connection's minute.
+     *
+     * @param elapsedMs      since the download began
+     * @param parallelMs     since the connections began
+     * @param parallelBytes  written by the connections
+     */
+    @Nullable
+    static String describeParallelCut(long elapsedMs, long parallelMs, long parallelBytes) {
+        if (elapsedMs > MAX_DOWN_TIME_MS) {
+            return "not done after " + MAX_DOWN_TIME_MS / 60_000 + " min";
+        }
+
+        return describeCut(parallelMs, parallelBytes);
     }
 
     private boolean isNetworkAvailable() {
