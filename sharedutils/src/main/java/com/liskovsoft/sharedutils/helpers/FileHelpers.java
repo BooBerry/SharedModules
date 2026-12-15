@@ -35,6 +35,24 @@ import java.util.Set;
 
 public class FileHelpers {
     private static final String TAG = FileHelpers.class.getSimpleName();
+    /**
+     * The app's files dir, as its context gave it (see getFilesDir). Null until it's asked for.
+     */
+    @Nullable
+    private static volatile FilesDir sFilesDir;
+
+    /**
+     * An app's files dir, and the app's context it's of
+     */
+    private static final class FilesDir {
+        private final Context mApp;
+        private final File mDir;
+
+        private FilesDir(Context app, File dir) {
+            mApp = app;
+            mDir = dir;
+        }
+    }
 
     public static File getDownloadDir(Context context) {
         return Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
@@ -75,12 +93,33 @@ public class FileHelpers {
         return cacheDir;
     }
 
+    /**
+     * Asked of the context once. Its getFilesDir takes the context's lock each time, and a call to the system's storage service on
+     * another thread holds that lock while the service makes the dirs (e.g. getExternalMediaDirs): electriceel G1VTVZX2 #4, a TCL TV
+     * whose storage service was slow, the main thread reading the settings for the Home rows waited 10 s for the local backup's worker
+     * to have the media dir (an ANR).
+     */
     public static File getFilesDir(Context context) {
         if (context == null) {
             return null;
         }
 
-        return context.getFilesDir();
+        // A field of the context: no lock taken
+        Context app = context.getApplicationContext();
+        FilesDir filesDir = sFilesDir;
+
+        // Of another app's context, e.g. a test's, or gone (deleted with the data): asked again, the context makes it again
+        if (filesDir != null && filesDir.mApp == app && filesDir.mDir.isDirectory()) {
+            return filesDir.mDir;
+        }
+
+        File dir = context.getFilesDir();
+
+        if (app != null && dir != null) {
+            sFilesDir = new FilesDir(app, dir);
+        }
+
+        return dir;
     }
 
     public static File getExternalFilesDir(Context context) {

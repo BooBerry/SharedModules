@@ -17,6 +17,10 @@ import java.util.Map;
 public class SharedPreferencesBase {
     private static final String TAG = SharedPreferencesBase.class.getSimpleName();
     private static final long PREF_MAX_SIZE_MB = 5;
+    /**
+     * The data set on this thread is written on another (see writeInBackground)
+     */
+    private static final ThreadLocal<Boolean> sIsWritingInBackground = new ThreadLocal<>();
     private final SharedPreferences mPrefs;
     private Context mContext;
     // Guarded by itself: some data is written off the main thread
@@ -145,10 +149,40 @@ public class SharedPreferencesBase {
         return null;
     }
 
+    /**
+     * Runs the saves on the caller's thread, and writes the data they set (see setData) on another, each file's newest once: a write
+     * waits for the disk (the file is synced, see FileHelpers.stringToFileAtomic), and on a box with slow storage the main thread waited
+     * for one till the app was called not responding (electriceel W1PJ6SBR #23, the player's settings saved: an ANR). Till it's written,
+     * the data is read as set (see getData). Before the files are read or written other than through these, see awaitWrites.
+     */
+    public static void writeInBackground(Runnable saves) {
+        Boolean wasWritingInBackground = sIsWritingInBackground.get();
+        sIsWritingInBackground.set(true);
+
+        try {
+            saves.run();
+        } finally {
+            sIsWritingInBackground.set(wasWritingInBackground);
+        }
+    }
+
+    /**
+     * Waits till the data set inside writeInBackground is on the disk: before the files are read as files (e.g. by a sync, or copied),
+     * or replaced (e.g. by a restore), which a write landing after would undo
+     */
+    public static void awaitWrites() {
+        BackgroundDataWrites.await(Long.MAX_VALUE);
+    }
+
     final public String getData(String key) {
         // Don't sync hash here. Hashes won't match.
         File source = getStorageFile(key);
-        String data = FileHelpers.getFileContents(source);
+        // Set, and still to be written (see writeInBackground)
+        String data = BackgroundDataWrites.getPending(source);
+
+        if (data == null) {
+            data = FileHelpers.getFileContents(source);
+        }
 
         // Migrate to plain files
         if (data == null) {
@@ -165,7 +199,15 @@ public class SharedPreferencesBase {
      */
     @Nullable
     final public byte[] getDataBytes(String key) {
-        byte[] bytes = FileHelpers.getFileBytes(getStorageFile(key));
+        File source = getStorageFile(key);
+        // Set, and still to be written (see writeInBackground)
+        String pending = BackgroundDataWrites.getPending(source);
+
+        if (pending != null) {
+            return pending.getBytes(Charset.forName("UTF-8"));
+        }
+
+        byte[] bytes = FileHelpers.getFileBytes(source);
 
         if (bytes == null) {
             String data = getData(key); // moves the data from the prefs to a file, as there's none yet
@@ -179,9 +221,23 @@ public class SharedPreferencesBase {
     final public void setData(String key, String data) {
         if (checkData(key, data)) {
             File destination = getStorageFile(key);
-            // Some data is written off the main thread, and the app can finish before such a write does
-            FileHelpers.stringToFileAtomic(data, destination);
+
+            if (Boolean.TRUE.equals(sIsWritingInBackground.get())) {
+                BackgroundDataWrites.writeLater(destination, data);
+            } else {
+                // Some data is written off the main thread, and the app can finish before such a write does
+                BackgroundDataWrites.writeNow(destination, data);
+            }
         }
+    }
+
+    /**
+     * Data set that isn't on the disk yet (see writeInBackground), not empty: one of a new key has no file before it's written
+     */
+    final public boolean hasPendingData(String key) {
+        String pending = BackgroundDataWrites.getPending(getStorageFile(key));
+
+        return pending != null && !pending.isEmpty();
     }
 
     private File getStorageFile(String key) {
