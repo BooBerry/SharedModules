@@ -134,6 +134,17 @@ public final class DownloadManager {
 
         mResponseStream = new BufferedInputStream(response.body().byteStream());
 
+        if (mRequest.mSpaceCheck != null) {
+            try {
+                mRequest.mSpaceCheck.check(mContentLength);
+            } catch (RuntimeException e) {
+                // Not read: its connection let go of
+                FileHelpers.closeStream(mResponseStream);
+                mResponseStream = null;
+                throw e;
+            }
+        }
+
         if (mRequest.mDestinationUri != null) {
             // NOTE: actual downloading is happen when reading the stream to file
             mFileUri = streamToFile(mResponseStream, getDestination());
@@ -574,10 +585,21 @@ public final class DownloadManager {
         void update(long bytesRead, long contentLength, boolean done);
     }
 
+    /**
+     * Asked before the body is read: throws to refuse it, e.g. no room for the file (see AppDownloader)
+     */
+    public interface SpaceCheck {
+        /**
+         * @param contentLength the size the server said, -1 when it didn't
+         */
+        void check(long contentLength);
+    }
+
     public static class MyRequest {
         private final Uri mDownloadUri;
         private Uri mDestinationUri;
         private ProgressListener mProgressListener;
+        private SpaceCheck mSpaceCheck;
 
         public MyRequest(Uri uri) {
             mDownloadUri = uri;
@@ -589,6 +611,10 @@ public final class DownloadManager {
 
         public void setProgressListener(ProgressListener listener) {
             mProgressListener = listener;
+        }
+
+        public void setSpaceCheck(SpaceCheck check) {
+            mSpaceCheck = check;
         }
     }
 }

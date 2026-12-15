@@ -8,7 +8,10 @@ import android.util.Log;
 import android.webkit.URLUtil;
 
 import androidx.annotation.Nullable;
+import androidx.annotation.WorkerThread;
 
+import com.liskovsoft.appupdatechecker2.InstallSpace;
+import com.liskovsoft.appupdatechecker2.NotEnoughSpaceException;
 import com.liskovsoft.appupdatechecker2.UpdateCheckException;
 import com.liskovsoft.appupdatechecker2.other.downloadmanager.DownloadManager;
 import com.liskovsoft.appupdatechecker2.other.downloadmanager.DownloadManager.MyRequest;
@@ -33,6 +36,14 @@ import java.util.List;
 public class AppDownloader {
     private static final String TAG = AppDownloader.class.getSimpleName();
     private static final String CURRENT_APK = "update.apk";
+    /**
+     * Of the apk, in no_backup (see #getApkDir). It was in the cache dir, which Android empties on its own: when the storage runs low
+     * (under 1.5 times its reserve, back to twice it), and with Clear cache in Settings, which the user is told to do to make room (see
+     * InstallSpace). On the onn 4K Pro (Android 14) on 2026-12-14 the apk was gone by the time Install update was pressed, and the
+     * installer said "There was a problem parsing the package". Not in the files dir: the app's Auto Backup takes it, up to 25 MB.
+     * The installer reads it through the update provider (see provider_paths.xml).
+     */
+    private static final String APK_DIR = "updates";
     private final Context mContext;
     private boolean mInProgress;
     private final AppDownloaderListener mListener;
@@ -47,6 +58,18 @@ public class AppDownloader {
         mContext = context;
         mListener = listener;
         mMinApkSizeBytes = minApkSizeBytes;
+    }
+
+    /**
+     * Where the apk is downloaded to (see APK_DIR), made when it isn't there: null when it can't be. Not on the main thread.
+     */
+    @Nullable
+    @WorkerThread
+    static File getApkDir(Context context) {
+        File noBackup = context.getNoBackupFilesDir();
+        File dir = noBackup != null ? new File(noBackup, APK_DIR) : null;
+
+        return dir != null && (dir.isDirectory() || dir.mkdirs()) ? dir : null;
     }
 
     /**
@@ -81,7 +104,8 @@ public class AppDownloader {
             for (Uri uri : uris) {
                 if (URLUtil.isValidUrl(uri.toString())) {
                     path = downloadPackage(uri.toString());
-                    if (path != null)
+                    // No room for it: the same from any server
+                    if (path != null || isNotEnoughSpace())
                         break;
                 } else {
                     mTries.add(new UpdateCheckException.Try(uri.toString(), 0, -1, null, -1, null,
@@ -99,7 +123,7 @@ public class AppDownloader {
             if (path != null) {
                 mListener.onApkDownloaded(path);
             } else {
-                String msg = "Error while download. Install path is null";
+                String msg = isNotEnoughSpace() ? "Not enough space for the update" : "Error while download. Install path is null";
                 Log.e(TAG, msg);
                 mListener.onDownloadError(new UpdateCheckException(UpdateCheckException.STAGE_APK, msg, mTries, null));
             }
@@ -110,13 +134,18 @@ public class AppDownloader {
 
         private String downloadPackage(String uri) {
             long startMs = SystemClock.elapsedRealtime();
-            File cacheDir = FileHelpers.getCacheDir(mContext);
-            if (cacheDir == null) {
+            File apkDir = getApkDir(mContext);
+            if (apkDir == null) {
                 mTries.add(new UpdateCheckException.Try(uri, 0, -1, null, -1, null,
-                        new IllegalStateException("No cache dir to download to")));
+                        new IllegalStateException("No dir to download to")));
                 return null;
             }
-            File outputFile = new File(cacheDir, CURRENT_APK);
+            // The apk an older version kept in the cache (see APK_DIR): a download means it isn't the update wanted
+            File cacheDir = FileHelpers.getCacheDir(mContext);
+            if (cacheDir != null) {
+                FileHelpers.delete(new File(cacheDir, CURRENT_APK));
+            }
+            File outputFile = new File(apkDir, CURRENT_APK);
             String path = null;
             DownloadManager manager = null;
             Throwable error = null;
@@ -125,6 +154,16 @@ public class AppDownloader {
                 manager = new DownloadManager(mContext);
                 MyRequest request = new MyRequest(Uri.parse(uri));
                 request.setDestinationUri(Uri.fromFile(outputFile));
+                // Not begun when there's no room for it and the installer's copies after it: the installer would fail with a
+                // generic "App not installed" (SmartTube #6654), and a download that fills the storage takes the last of it. The
+                // file it overwrites gives its space back.
+                request.setSpaceCheck(length -> {
+                    InstallSpace space = length > 0 ? InstallSpace.forDownload(mContext, length, outputFile.length()) : null;
+
+                    if (space != null && space.isShort()) {
+                        throw new NotEnoughSpaceException(space);
+                    }
+                });
                 try {
                     long id = manager.enqueue(request);
                     int size = manager.getSizeForDownloadedFile(id);
@@ -164,6 +203,13 @@ public class AppDownloader {
                     manager != null ? manager.getReadBytes() : -1, bodyStart, error));
 
             return path;
+        }
+
+        /**
+         * The last try was refused for want of space (see #downloadPackage)
+         */
+        private boolean isNotEnoughSpace() {
+            return !mTries.isEmpty() && NotEnoughSpaceException.find(mTries.get(mTries.size() - 1).error) != null;
         }
     }
 

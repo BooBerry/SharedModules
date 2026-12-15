@@ -21,6 +21,10 @@ public class UpdateCheckException extends Exception {
      */
     public static final String STAGE_APK = "apk";
     /**
+     * The apk downloaded, not given to the installer: no room for its copies (see InstallSpace)
+     */
+    public static final String STAGE_INSTALL = "install";
+    /**
      * Of a body that wasn't what was asked for (see Try#bodyStart): enough for a page's title or a server's error
      */
     public static final int BODY_START_CHARS = 200;
@@ -95,7 +99,7 @@ public class UpdateCheckException extends Exception {
     }
 
     /**
-     * STAGE_MANIFEST or STAGE_APK
+     * STAGE_MANIFEST, STAGE_APK or STAGE_INSTALL
      */
     public String getStage() {
         return mStage;

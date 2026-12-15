@@ -6,6 +6,7 @@ import android.content.pm.PackageInfo;
 import android.net.Uri;
 
 import androidx.annotation.Nullable;
+import androidx.annotation.WorkerThread;
 
 import com.liskovsoft.appupdatechecker2.core.AppDownloader;
 import com.liskovsoft.appupdatechecker2.core.AppDownloaderListener;
@@ -216,6 +217,32 @@ public class AppUpdateChecker implements AppVersionCheckerListener, AppDownloade
         Helpers.installPackage(mContext, mSettingsManager.getApkPath());
     }
 
+    /**
+     * Whether there's room to install the apk downloaded (see InstallSpace): null when there's no apk, or the storage can't be read.
+     * Asks the system's storage service: not on the main thread.
+     */
+    @Nullable
+    @WorkerThread
+    public InstallSpace getInstallSpace() {
+        String path = mSettingsManager.getApkPath();
+        File apk = path != null ? new File(path) : null;
+
+        return apk != null && apk.isFile() ?
+                InstallSpace.forInstall(mContext, apk.length(), InstallSpace.nativeLibBytes(apk, Build.SUPPORTED_ABIS)) : null;
+    }
+
+    /**
+     * The apk downloaded is there and is an update of the app, however old (see #getApkProblem): false when it's gone, e.g. Clear storage,
+     * or an apk an older version kept in the cache that Android cleared (see AppDownloader#APK_DIR). Reads the file: not on the main
+     * thread.
+     */
+    @WorkerThread
+    public boolean hasApk() {
+        String path = mSettingsManager.getApkPath();
+
+        return path != null && new File(path).isFile() && getArchiveProblem(path) == null;
+    }
+
     public boolean isUpdateCheckEnabled() {
         return mSettingsManager.getMinIntervalMs() > 0;
     }
@@ -256,6 +283,16 @@ public class AppUpdateChecker implements AppVersionCheckerListener, AppDownloade
             return file.length() / 1024 < 1_000 ? "under 1 MB: " + file.length() + " bytes" :
                     "older than " + FRESH_TIME_MS / 60_000 + " min";
         }
+
+        return getArchiveProblem(path);
+    }
+
+    /**
+     * Why the file there isn't an apk of the app, e.g. "not an apk": null when it is
+     */
+    @Nullable
+    @SuppressWarnings("deprecation")
+    private String getArchiveProblem(String path) {
         PackageInfo archInfo = mContext.getPackageManager().getPackageArchiveInfo(path, 0);
 
         if (archInfo == null) {

@@ -6,4 +6,7 @@
     <external-cache-path name="external_cache_files" path="."/>
     <external-media-path name="media" path="." />
     <cache-path name="cache_files" path="."/>
+    <!-- The apk downloaded (see AppDownloader#APK_DIR): no_backup has no tag of its own; the root is made canonical, so it's
+         <data dir>/no_backup/updates -->
+    <files-path name="updates" path="../no_backup/updates/"/>
 </paths>
