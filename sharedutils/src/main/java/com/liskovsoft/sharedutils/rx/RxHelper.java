@@ -399,9 +399,20 @@ public class RxHelper {
      * started waited 7.4-13.4 s for one of its threads before its fetch began (CGHFJ3BZ).
      */
     public static <T> Observable<T> fromCallableNow(Callable<T> callback) {
-        return createCancellable(nullableSource(callback))
-                .subscribeOn(getNowScheduler())
-                .observeOn(AndroidSchedulers.mainThread());
+        return fromCallableNow(callback, AndroidSchedulers.mainThread());
+    }
+
+    /**
+     * As {@link #fromCallableNow(Callable)}, given where the caller says
+     *
+     * @param deliverOn null: on the task's own thread, for the caller to bring it where it's wanted (e.g. the front of the main
+     *                  thread's queue, rather than its end)
+     */
+    public static <T> Observable<T> fromCallableNow(Callable<T> callback, @Nullable Scheduler deliverOn) {
+        Observable<T> observable = createCancellable(nullableSource(callback))
+                .subscribeOn(getNowScheduler());
+
+        return deliverOn != null ? observable.observeOn(deliverOn) : observable;
     }
 
     @SafeVarargs

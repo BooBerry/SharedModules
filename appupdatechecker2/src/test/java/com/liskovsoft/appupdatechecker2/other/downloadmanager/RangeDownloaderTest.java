@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Random;
 import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CyclicBarrier;
@@ -72,8 +73,12 @@ public class RangeDownloaderTest {
     }
 
     private RangeDownloader downloader(RangeDownloader.Judge judge) {
+        return downloader(judge, new HashMap<>());
+    }
+
+    private RangeDownloader downloader(RangeDownloader.Judge judge, HashMap<String, String> headers) {
         OkHttpClient client = new OkHttpClient.Builder().addInterceptor(mServer).build();
-        RangeDownloader downloader = new RangeDownloader(client, URL, new HashMap<>(), mFile, TOTAL, judge);
+        RangeDownloader downloader = new RangeDownloader(client, URL, headers, mFile, TOTAL, judge);
         // The server here lets go of a connection at once
         downloader.setPauseBetweenStagesMs(0);
         return downloader;
@@ -195,6 +200,96 @@ public class RangeDownloaderTest {
         assertEquals(0, mServer.active.get());
     }
 
+    /**
+     * electriceel F5D7BVNY #29, #42: a cut download began at zero the next time. What a cut left unread is told, in the file's
+     * order, for the next try to ask for (see DownloadPart).
+     */
+    @Test
+    public void whatADownloadLeavesUnreadIsToldForTheNextTry() {
+        // Every connection breaks half way through its range, at every stage: some of each range is read, and the download fails
+        mServer.maxConnections = 0;
+        mServer.breakMidBody = true;
+
+        assertTrue(mDownloader.start(FROM));
+
+        try {
+            mDownloader.finish();
+            fail("A download whose connections all break isn't done");
+        } catch (IllegalStateException e) {
+            assertTrue(e.getMessage(), e.getMessage().startsWith("Interrupted OkHttp request to https://" + HOST + "/"));
+        }
+
+        assertTrue(mDownloader.getWritten() > 0);
+
+        long unread = 0;
+        long last = FROM;
+
+        for (long[] range : mDownloader.getUnfinished()) {
+            assertTrue(range[0] >= last && range[1] > range[0] && range[1] <= TOTAL);
+            unread += range[1] - range[0];
+            last = range[1];
+        }
+
+        assertEquals(TOTAL - FROM - mDownloader.getWritten(), unread);
+
+        // Cut before anything is read, all of it is left
+        mServer.maxConnections = Integer.MAX_VALUE;
+        mServer.breakMidBody = false;
+        mServer.readDelayMs = 600;
+        RangeDownloader cut = downloader((written, connections) -> "too slow");
+
+        assertTrue(cut.start(4 * MIB));
+        assertEquals("too slow", cut.finish());
+        assertEquals(TOTAL - 4 * MIB - cut.getWritten(), cut.getUnfinished().stream().mapToLong(range -> range[1] - range[0]).sum());
+    }
+
+    /**
+     * The next try reads only the ranges a cut left, each to its own place: the bytes kept before and between them aren't asked for
+     */
+    @Test
+    public void aPartsRangesAreReadIntoTheirPlaces() throws IOException {
+        // The start and a stretch in the middle are there; the rest isn't
+        byte[] part = new byte[6 * MIB];
+        System.arraycopy(mContent, 0, part, 0, FROM);
+        System.arraycopy(mContent, 4 * MIB, part, 4 * MIB, 2 * MIB);
+        Files.write(mFile.toPath(), part);
+        List<long[]> rest = Arrays.asList(new long[]{FROM, 4 * MIB}, new long[]{6 * MIB, TOTAL});
+
+        assertTrue(mDownloader.start(rest));
+        assertNull(mDownloader.finish());
+
+        assertFileIsTheContent();
+        assertEquals(TOTAL - FROM - 2 * MIB, mDownloader.getWritten());
+        assertTrue(mDownloader.getUnfinished().isEmpty());
+    }
+
+    /**
+     * Each range is asked with what told the server's file when the part was kept (an If-Range): a server whose file changed since
+     * answers with the whole of it, and the part isn't gone on from
+     */
+    @Test
+    public void aFileThatChangedOnTheServerIsNotGoneOnFrom() throws IOException {
+        mServer.etag = "\"new\"";
+        HashMap<String, String> headers = new HashMap<>();
+        headers.put("If-Range", "\"old\"");
+        RangeDownloader stale = downloader((written, connections) -> null, headers);
+
+        assertFalse(stale.start(Arrays.asList(new long[]{FROM, 4 * MIB}, new long[]{6 * MIB, TOTAL})));
+
+        assertTrue(stale.getTrail().get(0), stale.getTrail().get(0).contains("HTTP 200"));
+        assertTrue(stale.getTrail().get(0), stale.getTrail().get(0).contains("(" + HOST + ")"));
+        assertArrayEquals(Arrays.copyOf(mContent, FROM), Files.readAllBytes(mFile.toPath()));
+        assertTrue(stale.getUnfinished().isEmpty());
+
+        // The same file still: its ranges are answered
+        headers.put("If-Range", "\"new\"");
+        RangeDownloader same = downloader((written, connections) -> null, headers);
+
+        assertTrue(same.start(FROM));
+        assertNull(same.finish());
+        assertFileIsTheContent();
+    }
+
     @Test
     public void aShortRestIsLeftToTheConnectionThatReadTheStart() {
         assertFalse(RangeDownloader.worthSplitting(2 * RangeDownloader.MIN_SLICE_BYTES - 1));
@@ -216,6 +311,10 @@ public class RangeDownloaderTest {
         volatile int failAfterRequests = Integer.MAX_VALUE;
         volatile int answerCode;
         volatile long totalToSay = TOTAL;
+        /**
+         * Of the file it has, null for none told: a range asked with an If-Range of another gets the whole file
+         */
+        volatile String etag;
         /**
          * Each body waits this long before its first byte: the connections of a stage are open together
          */
@@ -255,8 +354,11 @@ public class RangeDownloaderTest {
 
             boolean breakHere = concurrent > maxConnections;
             Matcher range = RANGE.matcher(String.valueOf(request.header("Range")));
+            String ifRange = request.header("If-Range");
+            // Another file than the one the range is asked of: the whole of it
+            boolean isChanged = etag != null && ifRange != null && !etag.equals(ifRange);
 
-            if (ignoreRanges || !range.matches()) {
+            if (ignoreRanges || isChanged || !range.matches()) {
                 return answer(request, 200, "OK", null, new FakeBody(mContent, false));
             }
 

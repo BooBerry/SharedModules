@@ -33,8 +33,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
@@ -100,6 +102,16 @@ public final class DownloadManager {
      */
     @Nullable
     private String mCutReason;
+    /**
+     * Of the server's answer the file is read from: what tells its file from another one (see DownloadPart#pickValidator), null when
+     * it gave nothing to
+     */
+    @Nullable
+    private String mValidator;
+    /**
+     * What the download left in its file is kept for the next try (see #isPartKept)
+     */
+    private boolean mIsPartKept;
     private static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.114 Safari/537.36";
     private static final String ACCEPT_CONTENT = "*/*";
     private final Map<String, String> mHeaders = new HashMap<>();
@@ -120,6 +132,10 @@ public final class DownloadManager {
 
         Log.d(TAG, "Starting download %s...", url);
 
+        if (resumePart(url)) {
+            return;
+        }
+
         Response response = OkHttpManager.instance().doRequest(url, mClient, mHeaders);
 
         if (response == null || response.body() == null) {
@@ -131,12 +147,15 @@ public final class DownloadManager {
         MediaType contentType = response.body().contentType();
         mContentType = contentType != null ? contentType.toString() : response.header("Content-Type");
         mContentLength = response.body().contentLength();
+        // Only of the file itself: an error's page isn't gone on from
+        mValidator = response.isSuccessful() ? DownloadPart.pickValidator(response.header("ETag"), response.header("Last-Modified")) : null;
 
         mResponseStream = new BufferedInputStream(response.body().byteStream());
 
         if (mRequest.mSpaceCheck != null) {
             try {
-                mRequest.mSpaceCheck.check(mContentLength);
+                // From the start: what the file holds goes as it's written over (see #streamToFile)
+                mRequest.mSpaceCheck.check(mContentLength, getHeldBytes());
             } catch (RuntimeException e) {
                 // Not read: its connection let go of
                 FileHelpers.closeStream(mResponseStream);
@@ -227,15 +246,17 @@ public final class DownloadManager {
         }
 
         FileOutputStream fos = null;
+        int totalLen = 0;
 
         try {
             long downStartTimeMs = System.currentTimeMillis();
 
+            // A part kept in the file isn't gone on from (see #resumePart): the file is this download's from here, so its note goes first
+            DownloadPart.delete(new File(destination.getPath()));
             fos = new FileOutputStream(destination.getPath());
 
             byte[] buffer = new byte[1024];
             int len1;
-            int totalLen = 0;
             boolean parallelTried = false;
             while ((len1 = is.read(buffer)) != -1) {
                 totalLen += len1;
@@ -258,6 +279,7 @@ public final class DownloadManager {
                     mReadBytes = totalLen;
                     mIsCut = true;
                     mCutReason = cutReason;
+                    keepPart(destination, restFrom(totalLen));
                     totalLen = 0;
                     break;
                 }
@@ -269,6 +291,12 @@ public final class DownloadManager {
 
             mTotalLen = totalLen;
         } catch (IOException ex) {
+            // A connection that broke: what the file has is gone on from as a cut one's is. As much as was written: the last read may
+            // not have been.
+            if (!mIsCut && fos != null) {
+                keepPart(destination, restFrom(Math.min(totalLen, new File(destination.getPath()).length())));
+            }
+
             throw new IllegalStateException(ex);
         } finally {
             FileHelpers.closeStream(fos);
@@ -294,12 +322,8 @@ public final class DownloadManager {
         }
 
         long parallelStartMs = System.currentTimeMillis();
-        // One connection to each request (HTTP/1.1; HTTP/2 would carry all of them on one) and none of the progress interceptor's
-        OkHttpClient client = OkHttpManager.instance().getClient().newBuilder()
-                .protocols(Collections.singletonList(Protocol.HTTP_1_1))
-                .build();
-        RangeDownloader rest = new RangeDownloader(client, mRequest.mDownloadUri.toString(), mHeaders, new File(destination.getPath()),
-                mContentLength, (writtenBytes, connections) -> {
+        RangeDownloader rest = new RangeDownloader(newRangeClient(), mRequest.mDownloadUri.toString(), mHeaders,
+                new File(destination.getPath()), mContentLength, (writtenBytes, connections) -> {
             long nowMs = System.currentTimeMillis();
             String reason = describeParallelCut(nowMs - downStartTimeMs, nowMs - parallelStartMs, writtenBytes);
 
@@ -316,15 +340,41 @@ public final class DownloadManager {
         // The server answers ranges: the one connection isn't needed any more
         FileHelpers.closeStream(is);
 
+        finishRest(rest, destination, readBytes);
+
+        return true;
+    }
+
+    /**
+     * One connection to each request (HTTP/1.1; HTTP/2 would carry all of them on one) and none of the progress interceptor's
+     */
+    private static OkHttpClient newRangeClient() {
+        return OkHttpManager.instance().getClient().newBuilder()
+                .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                .build();
+    }
+
+    /**
+     * The ranges begun (see RangeDownloader#start) are read to their end: done (see #getReadBytes), or cut (see #isCut). What a cut or
+     * a failure leaves in the file is kept for the next try where it can be (see #keepPart).
+     *
+     * @param hadBytes of the file before the ranges: the one connection's, or a part's of a try before
+     * @throws IllegalStateException when even one connection of the last stage failed: the file has what was read, see #getReadBytes
+     */
+    private void finishRest(RangeDownloader rest, Uri destination, long hadBytes) {
         String cutReason;
 
         try {
             cutReason = rest.finish();
         } catch (RuntimeException e) {
-            mReadBytes = readBytes + rest.getWritten();
+            mReadBytes = hadBytes + rest.getWritten();
             Log.d(TAG, "The last connection failed (%s): %s", e.getMessage(), rest.getTrail());
-            // It has holes where the ranges that weren't read go
-            FileHelpers.delete(destination.getPath());
+
+            // It has holes where the ranges that weren't read go: kept with a note of them, or not at all
+            if (!keepPart(destination, rest.getUnfinished())) {
+                FileHelpers.delete(destination.getPath());
+            }
+
             throw e;
         }
 
@@ -333,16 +383,99 @@ public final class DownloadManager {
         }
 
         if (cutReason != null) {
-            mReadBytes = readBytes + rest.getWritten();
+            mReadBytes = hadBytes + rest.getWritten();
             mIsCut = true;
             mCutReason = cutReason;
             mTotalLen = 0;
+            keepPart(destination, rest.getUnfinished());
         } else {
             mReadBytes = mContentLength;
             mTotalLen = (int) mContentLength;
+            DownloadPart.delete(new File(destination.getPath()));
+        }
+    }
+
+    /**
+     * The rest of a download a try before left a part of (see DownloadPart): its ranges are asked of the same URL over several
+     * connections (see RangeDownloader), each with an If-Range of what told the server's file then. electriceel F5D7BVNY #29, #42: an
+     * apk cut at 1.0-2.4 MB after a minute at 16-21 KB/s, and every try began at zero.
+     *
+     * @return whether the download ended here: done (see #getReadBytes), or cut again (see #isCut), its part kept for the try after.
+     * False when the file has no part of this URL's, or the server didn't answer the first range with its bytes (its file changed,
+     * so it sent the whole one, or it doesn't do ranges): the download begins at zero, as before.
+     * @throws IllegalStateException when even one connection of the last stage failed (its message names the server), or there's no
+     * room (see MyRequest#setSpaceCheck)
+     */
+    private boolean resumePart(String url) {
+        Uri destination = mRequest.mDestinationUri;
+
+        if (!mRequest.mIsResumable || destination == null || destination.getPath() == null) {
+            return false;
         }
 
+        File file = new File(destination.getPath());
+        DownloadPart part = DownloadPart.load(file);
+
+        if (part == null || !part.url.equals(url) || part.totalBytes > Integer.MAX_VALUE) {
+            return false;
+        }
+
+        if (mRequest.mSpaceCheck != null) {
+            // The bytes read are on the disk already, the holes between them aren't (see DownloadPart#getHeldBytes)
+            mRequest.mSpaceCheck.check(part.totalBytes, part.getKeptBytes());
+        }
+
+        long startMs = System.currentTimeMillis();
+        Map<String, String> headers = new HashMap<>(mHeaders);
+        headers.put("If-Range", part.validator);
+        RangeDownloader rest = new RangeDownloader(newRangeClient(), url, headers, file, part.totalBytes, (writtenBytes, connections) -> {
+            // The whole try is the connections': their pace and the download's time are one
+            String reason = describeCut(System.currentTimeMillis() - startMs, writtenBytes);
+
+            return reason != null ? reason + " on " + connections + (connections == 1 ? " connection" : " connections") : null;
+        });
+
+        if (!rest.start(part.rest)) {
+            Log.d(TAG, "The part kept of %s bytes isn't gone on from, downloading from the start: %s", part.getKeptBytes(), rest.getTrail());
+            return false;
+        }
+
+        long keptBytes = part.getKeptBytes();
+        Log.d(TAG, "Going on from the %s bytes kept of %s", keptBytes, part.totalBytes);
+        mContentLength = part.totalBytes;
+        mValidator = part.validator;
+        // The answer to the first range, of the server the part is of: a try's report tells one that went on from a part by it
+        mResponseCode = 206;
+        mFileUri = destination;
+        finishRest(rest, destination, keptBytes);
+
         return true;
+    }
+
+    /**
+     * From there to the file's end, as the ranges not read yet (see DownloadPart)
+     */
+    private List<long[]> restFrom(long readBytes) {
+        List<long[]> rest = new ArrayList<>();
+
+        if (mContentLength > readBytes) {
+            rest.add(new long[]{readBytes, mContentLength});
+        }
+
+        return rest;
+    }
+
+    /**
+     * What the download left in its file is noted for the next try of its URL (see DownloadPart), when the request asks for it (see
+     * MyRequest#setResumable) and the server told its file's size and something to tell the file by
+     *
+     * @return whether it's kept: the file isn't the caller's to delete then
+     */
+    private boolean keepPart(Uri destination, List<long[]> rest) {
+        mIsPartKept = mRequest.mIsResumable && destination.getPath() != null && mContentLength > 0 && mContentLength <= Integer.MAX_VALUE
+                && DownloadPart.save(new File(destination.getPath()), mRequest.mDownloadUri.toString(), mContentLength, mValidator, rest);
+
+        return mIsPartKept;
     }
 
     //private Uri streamToFile(InputStream is, Uri destination) {
@@ -374,6 +507,15 @@ public final class DownloadManager {
     //    return destination;
     //}
 
+    /**
+     * What the file downloaded to holds on the disk now (see DownloadPart#getHeldBytes), 0 for none
+     */
+    private long getHeldBytes() {
+        Uri destination = mRequest.mDestinationUri;
+
+        return destination != null && destination.getPath() != null ? DownloadPart.getHeldBytes(new File(destination.getPath())) : 0;
+    }
+
     private Uri getDestination() {
         if (mRequest.mDestinationUri != null) {
             return mRequest.mDestinationUri;
@@ -398,6 +540,8 @@ public final class DownloadManager {
         mContentType = null;
         mContentLength = -1;
         mCutReason = null;
+        mValidator = null;
+        mIsPartKept = false;
         mRequest = request;
         mRequestId = new Random().nextLong();
 
@@ -472,6 +616,46 @@ public final class DownloadManager {
      */
     public boolean isCut() {
         return mIsCut;
+    }
+
+    /**
+     * What the download left in its file (cut, or broken off) is kept for the next try of its URL, which asks for the rest only (see
+     * MyRequest#setResumable): the file isn't to be deleted
+     */
+    public boolean isPartKept() {
+        return mIsPartKept;
+    }
+
+    /**
+     * Of the file the part kept in this file is of (see #isPartKept), its size, when the part is of another URL than this one: a
+     * download of this URL to the file would drop it. -1 with no part, or one of this URL's.
+     */
+    public static long getOthersPartBytes(File file, String url) {
+        DownloadPart part = DownloadPart.load(file);
+
+        return part != null && !part.url.equals(url) ? part.totalBytes : -1;
+    }
+
+    /**
+     * The part kept in the file is let go of, with the file: it isn't of an update wanted any more
+     */
+    public static void dropPart(File file) {
+        if (DownloadPart.noteOf(file).isFile()) {
+            DownloadPart.delete(file);
+            file.delete();
+        }
+    }
+
+    /**
+     * The file takes the place of the one a part is kept in (see #getOthersPartBytes): the part is let go of first
+     *
+     * @return whether it's there now
+     */
+    public static boolean replacePart(File whole, File file) {
+        DownloadPart.delete(file);
+        file.delete();
+
+        return whole.renameTo(file);
     }
 
     /**
@@ -591,8 +775,10 @@ public final class DownloadManager {
     public interface SpaceCheck {
         /**
          * @param contentLength the size the server said, -1 when it didn't
+         * @param heldBytes of it, what the file holds on the disk already, or gives back as the download writes over it from the
+         *                  start: a part's bytes read, not its length, which counts the holes between them (see DownloadPart#getHeldBytes)
          */
-        void check(long contentLength);
+        void check(long contentLength, long heldBytes);
     }
 
     public static class MyRequest {
@@ -600,6 +786,7 @@ public final class DownloadManager {
         private Uri mDestinationUri;
         private ProgressListener mProgressListener;
         private SpaceCheck mSpaceCheck;
+        private boolean mIsResumable;
 
         public MyRequest(Uri uri) {
             mDownloadUri = uri;
@@ -615,6 +802,14 @@ public final class DownloadManager {
 
         public void setSpaceCheck(SpaceCheck check) {
             mSpaceCheck = check;
+        }
+
+        /**
+         * A download to the file (see #setDestinationUri) that is cut or breaks off leaves what it read there, and the next one of
+         * the same URL asks for the rest only (see DownloadManager#isPartKept). The caller then leaves the file where it is.
+         */
+        public void setResumable(boolean resumable) {
+            mIsResumable = resumable;
         }
     }
 }

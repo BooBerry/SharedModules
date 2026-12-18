@@ -168,6 +168,17 @@ final class RangeDownloader {
     boolean start(long from) {
         List<long[]> rest = new ArrayList<>();
         rest.add(new long[]{from, mTotalBytes});
+
+        return start(rest);
+    }
+
+    /**
+     * As {@link #start(long)}, for a rest in several stretches: what a download that was cut left unread (see #getUnfinished), taken
+     * up by a later try (see DownloadPart)
+     *
+     * @param rest each a start and an end (exclusive), in the file's order
+     */
+    boolean start(List<long[]> rest) {
         mSlices = split(rest, CONNECTIONS[0]);
         Slice first = mSlices.get(0);
 
@@ -252,6 +263,14 @@ final class RangeDownloader {
      */
     long getWritten() {
         return mWritten.get();
+    }
+
+    /**
+     * What isn't read yet (start, end exclusive, in the file's order), once finish answered a cut or failed: what a later try goes on
+     * from (see DownloadPart). Empty when nothing was begun.
+     */
+    List<long[]> getUnfinished() {
+        return mSlices != null ? unfinished() : new ArrayList<>();
     }
 
     /**

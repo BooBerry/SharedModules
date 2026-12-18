@@ -37,6 +37,11 @@ public class AppDownloader {
     private static final String TAG = AppDownloader.class.getSimpleName();
     private static final String CURRENT_APK = "update.apk";
     /**
+     * Of the apk downloaded from one server while the file keeps a part of another's (see AppDownloadTask#downloadPackage): moved to
+     * CURRENT_APK when it's whole, deleted when it isn't
+     */
+    private static final String NEXT_APK = "update.next.apk";
+    /**
      * Of the apk, in no_backup (see #getApkDir). It was in the cache dir, which Android empties on its own: when the storage runs low
      * (under 1.5 times its reserve, back to twice it), and with Clear cache in Settings, which the user is told to do to make room (see
      * InstallSpace). On the onn 4K Pro (Android 14) on 2026-12-14 the apk was gone by the time Install update was pressed, and the
@@ -70,6 +75,20 @@ public class AppDownloader {
         File dir = noBackup != null ? new File(noBackup, APK_DIR) : null;
 
         return dir != null && (dir.isDirectory() || dir.mkdirs()) ? dir : null;
+    }
+
+    /**
+     * The app is the latest: what a cut download of an update's apk left for its next try (see AppDownloadTask#downloadPackage)
+     * isn't wanted any more. Off the caller's thread.
+     */
+    public void dropPart() {
+        AsyncTask.THREAD_POOL_EXECUTOR.execute(() -> {
+            File noBackup = mContext.getNoBackupFilesDir();
+
+            if (noBackup != null && !mInProgress) {
+                DownloadManager.dropPart(new File(new File(noBackup, APK_DIR), CURRENT_APK));
+            }
+        });
     }
 
     /**
@@ -146,6 +165,21 @@ public class AppDownloader {
                 FileHelpers.delete(new File(cacheDir, CURRENT_APK));
             }
             File outputFile = new File(apkDir, CURRENT_APK);
+            // A download that was cut leaves what it read in the file, and the next try of its URL asks for the rest only (see
+            // DownloadManager#isPartKept). The apk has two servers: while the file keeps a part of the other one's, this one's
+            // download goes beside it and takes its place once it's whole, so a part isn't lost to a try that's cut as well. Where
+            // there's no room for both, the part goes and the download is to the file, as it was before parts were kept.
+            long othersPartBytes = DownloadManager.getOthersPartBytes(outputFile, uri);
+            if (othersPartBytes > 0) {
+                InstallSpace beside = InstallSpace.forDownload(mContext, othersPartBytes, 0);
+
+                if (beside != null && beside.isShort()) {
+                    DownloadManager.dropPart(outputFile);
+                    othersPartBytes = -1;
+                }
+            }
+            boolean isBeside = othersPartBytes > 0;
+            File target = isBeside ? new File(apkDir, NEXT_APK) : outputFile;
             String path = null;
             DownloadManager manager = null;
             Throwable error = null;
@@ -153,12 +187,14 @@ public class AppDownloader {
             try {
                 manager = new DownloadManager(mContext);
                 MyRequest request = new MyRequest(Uri.parse(uri));
-                request.setDestinationUri(Uri.fromFile(outputFile));
+                request.setDestinationUri(Uri.fromFile(target));
+                request.setResumable(!isBeside);
                 // Not begun when there's no room for it and the installer's copies after it: the installer would fail with a
                 // generic "App not installed" (SmartTube #6654), and a download that fills the storage takes the last of it. The
-                // file it overwrites gives its space back.
-                request.setSpaceCheck(length -> {
-                    InstallSpace space = length > 0 ? InstallSpace.forDownload(mContext, length, outputFile.length()) : null;
+                // file it overwrites gives its space back, and a part it goes on from has its bytes read on the disk already: only
+                // those, not the part's length, which counts the holes between them (see DownloadManager.SpaceCheck).
+                request.setSpaceCheck((length, heldBytes) -> {
+                    InstallSpace space = length > 0 ? InstallSpace.forDownload(mContext, length, heldBytes) : null;
 
                     if (space != null && space.isShort()) {
                         throw new NotEnoughSpaceException(space);
@@ -172,19 +208,29 @@ public class AppDownloader {
                     if (destination != null) {
                         // It could be a web page instead of apk
                         if (size > mMinApkSizeBytes) {
-                            path = destination.getPath();
+                            if (!isBeside) {
+                                path = destination.getPath();
+                            } else if (DownloadManager.replacePart(target, outputFile)) {
+                                path = outputFile.getPath();
+                            } else {
+                                error = new IllegalStateException("Downloaded, and not moved to " + outputFile.getName());
+                                FileHelpers.delete(target);
+                            }
                         } else { // do cleanup
                             if (manager.isCut()) {
-                                // Why, and how far it got: "Cut, 25 KB/s or less after 61 s: 1433600 bytes"
+                                // Why, and how far it got: "Cut, 25 KB/s or less after 61 s: 1433600 bytes". Kept for the next try
+                                // (see DownloadManager#isPartKept): ", kept".
                                 error = new IllegalStateException("Cut, " + manager.getCutReason() + ": " +
-                                        manager.getReadBytes() + " bytes");
+                                        manager.getReadBytes() + " bytes" + (manager.isPartKept() ? ", kept" : ""));
                             } else {
                                 error = new IllegalStateException("Too small for an apk: " + size + " bytes, over " + mMinApkSizeBytes +
                                         " wanted");
                                 bodyStart = readTextStart(destination.getPath());
                             }
 
-                            FileHelpers.delete(destination.getPath());
+                            if (!manager.isPartKept()) {
+                                FileHelpers.delete(destination.getPath());
+                            }
                         }
                     } else {
                         error = new IllegalStateException("Nothing downloaded");
@@ -192,6 +238,11 @@ public class AppDownloader {
                 } catch (RuntimeException ex) { // 403 or something else
                     Log.d(TAG, ex.toString());
                     error = ex;
+
+                    // What a download beside a part read isn't gone on from
+                    if (isBeside) {
+                        FileHelpers.delete(target);
+                    }
                 }
             } catch (IllegalStateException ex) { // CANNOT OBTAIN WRITE PERMISSIONS
                 Log.e(TAG, ex.getMessage(), ex);

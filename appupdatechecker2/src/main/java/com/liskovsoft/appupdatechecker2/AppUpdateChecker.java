@@ -145,6 +145,8 @@ public class AppUpdateChecker implements AppVersionCheckerListener, AppDownloade
 
             // Remove old apks.
             FileHelpers.delete(mSettingsManager.getApkPath());
+            // And the part a cut download of one left for its next try
+            mDownloader.dropPart();
 
             mListener.onUpdateError(new IllegalStateException(AppUpdateCheckerListener.LATEST_VERSION));
         }
