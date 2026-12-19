@@ -38,7 +38,7 @@ final class Ipv6CheckDns implements Dns {
     @NonNull
     @Override
     public List<InetAddress> lookup(@NonNull String hostname) throws UnknownHostException {
-        List<InetAddress> addresses = mDelegate.lookup(hostname);
+        List<InetAddress> addresses = withoutFilterAnswers(mDelegate.lookup(hostname));
 
         if (!isEnabled()) {
             return addresses;
@@ -61,6 +61,30 @@ final class Ipv6CheckDns implements Dns {
         }
 
         return ipv4Addresses;
+    }
+
+    /**
+     * The answer without the addresses a filtering DNS gives for a name it blocks, the unspecified ("::", "0.0.0.0") and loopback ones (see
+     * DnsCheck#isFilters), when it has another one: whatever the test, the connections go to an address that can answer, and the errors
+     * name its failure, not the sinkhole's. The Changhong's DNS answered "::" beside each googlevideo host's IPv4 address, with the test
+     * off: every connect went to "::" first, refused at once, and an error read "Failed to connect to …/[::]:443", "localhost …
+     * ECONNREFUSED", where the IPv4 attempt had timed out (0HSR38HD #10). Kept when they're all there is: the connect fails as it would.
+     */
+    static List<InetAddress> withoutFilterAnswers(List<InetAddress> addresses) {
+        List<InetAddress> result = null;
+
+        for (int i = 0; i < addresses.size(); i++) {
+            InetAddress address = addresses.get(i);
+            boolean isFilters = address.isAnyLocalAddress() || address.isLoopbackAddress();
+
+            if (isFilters && result == null) {
+                result = new ArrayList<>(addresses.subList(0, i));
+            } else if (!isFilters && result != null) {
+                result.add(address);
+            }
+        }
+
+        return result == null || result.isEmpty() ? addresses : result;
     }
 
     /**
