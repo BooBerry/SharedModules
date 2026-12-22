@@ -193,6 +193,9 @@ public final class InstallSpace {
             return sTestDisk;
         }
 
+        // Its copy of the apk isn't used space: the next install gives it back
+        SessionInstaller.dropUnconfirmed(context);
+
         try {
             File data = Environment.getDataDirectory();
             long allocatable = -1;

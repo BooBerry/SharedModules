@@ -20,8 +20,10 @@ import com.liskovsoft.sharedutils.mylogger.Log;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 public class AppUpdateChecker implements AppVersionCheckerListener, AppDownloaderListener {
     private static final String TAG = AppUpdateChecker.class.getSimpleName();
@@ -215,8 +217,26 @@ public class AppUpdateChecker implements AppVersionCheckerListener, AppDownloade
         }));
     }
 
-    public void installUpdate() {
-        Helpers.installPackage(mContext, mSettingsManager.getApkPath());
+    /**
+     * Has the system's installer install the apk downloaded, or, where that would crash, installs it in a session of the app's own (see
+     * SessionInstaller)
+     *
+     * @param onError on the main thread: why the app's own install failed. The system's installer tells the user of its failures itself.
+     */
+    public void installUpdate(Consumer<Exception> onError) {
+        String path = mSettingsManager.getApkPath();
+
+        if (path == null || !SessionInstaller.isNeeded(mContext)) {
+            Helpers.installPackage(mContext, path);
+            return;
+        }
+
+        SessionInstaller.install(mContext, new File(path), error -> {
+            // The reason alone, e.g. "INSTALL_FAILED_UPDATE_INCOMPATIBLE: …": the toast tells it after "Update error", in two lines at most
+            String reason = error.getMessage() != null ? error.getMessage() : error.getClass().getSimpleName();
+            onError.accept(new UpdateCheckException(UpdateCheckException.STAGE_INSTALL, reason, Collections.emptyList(),
+                    mSettingsManager.getLatestVersionName(), error));
+        });
     }
 
     /**

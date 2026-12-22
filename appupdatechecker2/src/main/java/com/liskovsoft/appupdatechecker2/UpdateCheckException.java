@@ -21,7 +21,8 @@ public class UpdateCheckException extends Exception {
      */
     public static final String STAGE_APK = "apk";
     /**
-     * The apk downloaded, not given to the installer: no room for its copies (see InstallSpace)
+     * The apk downloaded, not given to the installer: no room for its copies (see InstallSpace). Or its install by the app itself failed
+     * (see SessionInstaller).
      */
     public static final String STAGE_INSTALL = "install";
     /**
