@@ -16,15 +16,18 @@ import org.xbill.DNS.SimpleResolver;
 import org.xbill.DNS.Type;
 
 import java.io.IOException;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionService;
 import java.util.concurrent.ConcurrentHashMap;
@@ -66,6 +69,12 @@ public class PublicDnsResolver implements Dns {
      */
     @VisibleForTesting
     static final long HEDGE_MS = 400;
+    /**
+     * Over UDP, a server that hasn't answered in this long is asked once more, once every other was asked: a query is one packet, which may
+     * be lost, and its server waited for in vain till the timeout. HMB96AME, a Wi-Fi losing packets: both servers' were lost at once at
+     * least seven times, 2.9 s each. As the system's resolvers do.
+     */
+    private static final long ASK_AGAIN_MS = 800;
     /**
      * The queries shared by the lookups (see mQuerying), and each server's query of them. Daemons: none keeps the app's process up.
      */
@@ -263,7 +272,15 @@ public class PublicDnsResolver implements Dns {
         List<InetAddress> ipv4Addresses;
 
         if (Ipv6CheckDns.isIpv6Disabled()) {
-            ipv4Addresses = queryWithFallback(hostname, Type.A);
+            Answer ipv4Answer = ask(hostname, Type.A);
+
+            // No server said there's none: the system's DNS is asked. HMB96AME: the IPv4 query got no answer, the IPv6 one did, and five
+            // starts and two metadata loads were given addresses that can't connect there.
+            if (ipv4Answer.isFailed) {
+                return lookupSystemIpv4First(hostname);
+            }
+
+            ipv4Addresses = ipv4Answer.addresses;
             // Only when there's nothing else, as before (see Ipv6CheckDns#lookup)
             ipv6Addresses = ipv4Addresses.isEmpty() ? queryWithFallback(hostname, Type.AAAA) : new ArrayList<>();
         } else {
@@ -287,6 +304,22 @@ public class PublicDnsResolver implements Dns {
         }
 
         return result;
+    }
+
+    /**
+     * The system's addresses, without the IPv6 ones when there are others: IPv6 doesn't connect
+     */
+    private static List<InetAddress> lookupSystemIpv4First(String hostname) throws UnknownHostException {
+        List<InetAddress> addresses = Dns.SYSTEM.lookup(hostname);
+        List<InetAddress> ipv4Addresses = new ArrayList<>();
+
+        for (InetAddress address : addresses) {
+            if (address instanceof Inet4Address) {
+                ipv4Addresses.add(address);
+            }
+        }
+
+        return ipv4Addresses.isEmpty() ? addresses : ipv4Addresses;
     }
 
     /**
@@ -366,11 +399,18 @@ public class PublicDnsResolver implements Dns {
     }
 
     private List<InetAddress> queryWithFallback(String hostname, int type) {
+        return new ArrayList<>(ask(hostname, type).addresses);
+    }
+
+    /**
+     * The answer kept, else a query's, one meanwhile's when there is one
+     */
+    private Answer ask(String hostname, int type) {
         String key = type + " " + hostname;
         Answer cached = getCached(key);
 
         if (cached != null) {
-            return new ArrayList<>(cached.addresses);
+            return cached;
         }
 
         FutureTask<Answer> query = new FutureTask<Answer>(() -> queryServers(key, hostname, type)) {
@@ -390,11 +430,11 @@ public class PublicDnsResolver implements Dns {
                 // No thread for it (e.g. out of memory): never run, it would stay in mQuerying, and a lookup that took it meanwhile would
                 // wait for it forever. Cancelled, it leaves (see done) and theirs fail too.
                 query.cancel(false);
-                return new ArrayList<>();
+                return Answer.failed(System.nanoTime() / 1_000_000);
             }
         }
 
-        return new ArrayList<>(getAnswer(querying).addresses);
+        return getAnswer(querying);
     }
 
     /**
@@ -426,7 +466,8 @@ public class PublicDnsResolver implements Dns {
     /**
      * The servers in turn, from the one that answered last, and the first answer of any. One that fails is followed by the next at
      * once (e.g. an IPv4 one on a network without IPv4), one that hasn't answered in HEDGE_MS by the next as well, while it's still
-     * waited for. The answer is kept before the lookups waiting for it are given it (see mQuerying).
+     * waited for. Over UDP, the ones that haven't answered are then asked once more (see ASK_AGAIN_MS). The answer is kept before the
+     * lookups waiting for it are given it (see mQuerying).
      */
     private Answer queryServers(String key, String hostname, int type) throws InterruptedException {
         // One that ended as this one was being made has just kept its answer
@@ -441,31 +482,45 @@ public class PublicDnsResolver implements Dns {
         int count = mServers.size();
         CompletionService<Answer> answers = new ExecutorCompletionService<>(sQueries);
         Map<Future<Answer>, Integer> asked = new HashMap<>();
+        // Asked again, they'd fail again
+        Set<Integer> failed = new HashSet<>();
         Answer answer = Answer.failed(nowMs);
+        int turns = mServers.get(first) instanceof SimpleResolver ? 2 * count : count;
 
         try {
             asked.put(answers.submit(() -> query(hostname, type, mServers.get(first), nowMs)), first);
             int waiting = 1;
+            int turn = 1;
 
-            while (waiting > 0) {
-                Future<Answer> done = asked.size() < count ? answers.poll(HEDGE_MS, TimeUnit.MILLISECONDS) : answers.take();
+            while (waiting > 0 || turn < turns) {
+                if (waiting > 0) {
+                    long waitMs = turn == 1 && count == 1 ? ASK_AGAIN_MS : HEDGE_MS;
+                    Future<Answer> done = turn < turns ? answers.poll(waitMs, TimeUnit.MILLISECONDS) : answers.take();
 
-                if (done != null) {
-                    waiting--;
-                    Answer result = getAnswer(done);
+                    if (done != null) {
+                        waiting--;
+                        Answer result = getAnswer(done);
 
-                    if (!result.isFailed) {
-                        mAnswering = asked.get(done);
-                        answer = result;
-                        break;
+                        if (!result.isFailed) {
+                            mAnswering = asked.get(done);
+                            answer = result;
+                            break;
+                        }
+
+                        failed.add(asked.get(done));
                     }
                 }
 
-                // Not answered yet, or failed: the next as well
-                if (asked.size() < count) {
-                    int index = (first + asked.size()) % count;
-                    asked.put(answers.submit(() -> query(hostname, type, mServers.get(index), nowMs)), index);
-                    waiting++;
+                // Not answered yet, or failed: the next as well, then each once more
+                if (turn < turns) {
+                    int index = (first + turn) % count;
+                    boolean isAgain = turn >= count;
+                    turn++;
+
+                    if (!isAgain || !failed.contains(index)) {
+                        asked.put(answers.submit(() -> query(hostname, type, mServers.get(index), nowMs)), index);
+                        waiting++;
+                    }
                 }
             }
         } finally {

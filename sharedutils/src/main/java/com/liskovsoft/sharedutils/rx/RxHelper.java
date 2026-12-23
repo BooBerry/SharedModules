@@ -100,7 +100,7 @@ public class RxHelper {
             int queueCapacity = corePoolSize * 4;
 
             // A disposed task leaves the queue at once rather than holding its place until a thread takes it. One the full pool can't
-            // take runs on an io thread, never on the caller's: that may be the main thread (see OverflowPolicy).
+            // take runs on another thread, never on the caller's: that may be the main thread (see OverflowPolicy).
             ThreadPoolExecutor executor = new RemoveOnCancelThreadPoolExecutor(
                     corePoolSize,
                     maxPoolSize,
@@ -154,6 +154,15 @@ public class RxHelper {
         }
 
         return result.toString();
+    }
+
+    /**
+     * Who gave the pool more tasks than it takes in the last minute, e.g. "31 VideoLoaderController.prefetch, 12 ImageRefresh.load": they
+     * ran on threads of their own (see OverflowPolicy). Null for none.
+     */
+    @Nullable
+    public static String describeOverflow() {
+        return OverflowPolicy.describe();
     }
 
     public static void disposeActions(Disposable... actions) {
