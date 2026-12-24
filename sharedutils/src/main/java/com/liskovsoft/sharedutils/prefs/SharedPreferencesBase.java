@@ -11,8 +11,13 @@ import com.liskovsoft.sharedutils.mylogger.Log;
 
 import java.io.File;
 import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 public class SharedPreferencesBase {
     private static final String TAG = SharedPreferencesBase.class.getSimpleName();
@@ -21,6 +26,10 @@ public class SharedPreferencesBase {
      * The data set on this thread is written on another (see writeInBackground)
      */
     private static final ThreadLocal<Boolean> sIsWritingInBackground = new ThreadLocal<>();
+    /**
+     * The preferences in use, whose changes are written in the background too (see awaitWrites). Guarded by itself.
+     */
+    private static final Set<SharedPreferences> sOpenedPrefs = Collections.newSetFromMap(new WeakHashMap<>());
     private final SharedPreferences mPrefs;
     private Context mContext;
     // Guarded by itself: some data is written off the main thread
@@ -58,6 +67,10 @@ public class SharedPreferencesBase {
         } else {
             prefName = context.getPackageName() + "_preferences";
             mPrefs = PreferenceManager.getDefaultSharedPreferences(context);
+        }
+
+        synchronized (sOpenedPrefs) {
+            sOpenedPrefs.add(mPrefs);
         }
 
         // XML preference defaults are not supported for custom-named SharedPreferences. Use explicit code-based initialization instead.
@@ -167,11 +180,23 @@ public class SharedPreferencesBase {
     }
 
     /**
-     * Waits till the data set inside writeInBackground is on the disk: before the files are read as files (e.g. by a sync, or copied),
-     * or replaced (e.g. by a restore), which a write landing after would undo
+     * Waits till the data set inside writeInBackground, and the preferences put, are on the disk: before the files are read as files
+     * (e.g. by a sync, or copied), or replaced (e.g. by a restore), which a write landing after would undo, and before the app exits,
+     * which ends the ones going on
      */
     public static void awaitWrites() {
         BackgroundDataWrites.await(Long.MAX_VALUE);
+
+        List<SharedPreferences> openedPrefs;
+
+        synchronized (sOpenedPrefs) {
+            openedPrefs = new ArrayList<>(sOpenedPrefs);
+        }
+
+        // A commit with nothing in it waits for the changes applied before it, and writes nothing when there are none
+        for (SharedPreferences prefs : openedPrefs) {
+            prefs.edit().commit();
+        }
     }
 
     final public String getData(String key) {
