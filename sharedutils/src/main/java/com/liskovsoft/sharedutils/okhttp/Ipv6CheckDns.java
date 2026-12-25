@@ -18,7 +18,8 @@ import java.util.List;
 /**
  * Tests IPv6 once an app run, with the first lookup that has IPv6 addresses: a connect to the first of them.
  * When it doesn't connect, the lookups give IPv4 only till the app restarts.<br/>
- * The setting is read at each lookup (see GlobalPreferences.isIpv6TestEnabled), so switching it applies without a restart.<br/>
+ * The setting is read at each lookup (see GlobalPreferences.isIpv6TestEnabled), so switching it applies without a restart. Turned off,
+ * what the test found is forgotten: on again, IPv6 is tested again.<br/>
  * An IPv6 address that goes nowhere (e.g. the Android emulator's, a broken router's) costs a connect timeout per address otherwise,
  * and OkHttp tries the IPv6 ones first once the IPv4 ones of a host are postponed: a call cancelled on a new connection marks its route failed.
  */
@@ -101,6 +102,14 @@ final class Ipv6CheckDns implements Dns {
         return isEnabled() ? sIsIpv6Working : null;
     }
 
+    /**
+     * What the test found is forgotten: the next lookup with the test on tests again. Not under the lock: a test that runs holds it for
+     * up to TEST_TIMEOUT_MS, and this is called on the main thread (see #isIpv6Working for that test's answer).
+     */
+    static void clearAnswer() {
+        sIsIpv6Working = null;
+    }
+
     private static boolean isEnabled() {
         GlobalPreferences prefs = GlobalPreferences.sInstance;
 
@@ -116,12 +125,22 @@ final class Ipv6CheckDns implements Dns {
 
         // The other lookups wait for the test, rather than try IPv6 meanwhile
         synchronized (sLock) {
-            if (sIsIpv6Working == null) {
-                sIsIpv6Working = canConnect(address);
-                Log.d(TAG, sIsIpv6Working ? "IPv6 works" : "IPv6 doesn't connect: IPv4 only till the app restarts");
+            isWorking = sIsIpv6Working;
+
+            if (isWorking == null) {
+                isWorking = canConnect(address);
+                sIsIpv6Working = isWorking;
+
+                // Turned off while it ran: its answer came after it was cleared
+                if (!isEnabled()) {
+                    clearAnswer();
+                }
+
+                Log.d(TAG, isWorking ? "IPv6 works" : "IPv6 doesn't connect: IPv4 only till the app restarts");
             }
 
-            return sIsIpv6Working;
+            // Not the field: it may be cleared meanwhile (see #clearAnswer)
+            return isWorking;
         }
     }
 

@@ -159,11 +159,18 @@ public class OkHttpManager {
     }
 
     /**
-     * IPv6 doesn't connect this app run, and the test is on (see GlobalPreferences.isIpv6TestEnabled): only IPv4 is to be used.
-     * The client's lookups leave IPv6 out. The network engines that can't, have to be replaced with this client.
+     * IPv6 doesn't connect this app run, and the test is on (see GlobalPreferences.isIpv6TestEnabled): this client's
+     * lookups leave IPv6 out. The other network engines do their own, IPv6 included.
      */
     public static boolean isIpv6Disabled() {
         return Ipv6CheckDns.isIpv6Disabled();
+    }
+
+    /**
+     * What the IPv6 test found is forgotten: IPv6 is tested again at the next lookup, when the test is on
+     */
+    public static void clearIpv6Test() {
+        Ipv6CheckDns.clearAnswer();
     }
 
     public static long getConnectTimeoutMs() {

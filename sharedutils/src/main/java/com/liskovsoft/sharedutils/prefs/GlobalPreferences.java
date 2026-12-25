@@ -6,6 +6,7 @@ import android.content.Context;
 import androidx.annotation.Nullable;
 
 import com.liskovsoft.sharedutils.helpers.DateHelper;
+import com.liskovsoft.sharedutils.okhttp.OkHttpManager;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -239,7 +240,8 @@ final public class GlobalPreferences extends SharedPreferencesBase {
 
     /**
      * IPv6 is tested once an app run, and left out till the app restarts when it doesn't connect (see Ipv6CheckDns).
-     * Read at each lookup, so a switch applies without a restart.
+     * Read at each lookup, so a switch applies without a restart. Turned off, what it found is forgotten: turned on again, IPv6 is
+     * tested again.
      */
     public boolean isIpv6TestEnabled() {
         return getBoolean(IPV6_TEST_ENABLED, true);
@@ -247,6 +249,11 @@ final public class GlobalPreferences extends SharedPreferencesBase {
 
     public void setIpv6TestEnabled(boolean enable) {
         putBoolean(IPV6_TEST_ENABLED, enable);
+
+        // After the setting: a test that runs meanwhile reads it as it ends (see Ipv6CheckDns#isIpv6Working)
+        if (!enable) {
+            OkHttpManager.clearIpv6Test();
+        }
     }
 
     public boolean isContentBlockAltServerEnabled() {
