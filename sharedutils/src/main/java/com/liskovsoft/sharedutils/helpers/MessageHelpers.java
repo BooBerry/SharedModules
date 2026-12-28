@@ -1,10 +1,15 @@
 package com.liskovsoft.sharedutils.helpers;
 
 import android.content.Context;
+import android.content.res.Resources;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
+import android.view.LayoutInflater;
+import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -15,7 +20,12 @@ import com.liskovsoft.sharedutils.R;
 public class MessageHelpers {
     private static final int MAX_LEN = 300;
     private static final int CLEANUP_TIMEOUT_MS = 5_000;
+    /**
+     * A toast is on the screen some tens of ms after it's asked for, and stays there for 2 s at least
+     */
+    private static final int SHOWN_CHECK_MS = 500;
     private static @Nullable Toast sLastToast;
+    private static @Nullable Runnable sShownCheck;
     private static final Runnable sCleanupContext = MessageHelpers::cancelToasts;
     private static final Handler sHandler = new Handler(Looper.getMainLooper());
     private static float sTextSize;
@@ -33,31 +43,96 @@ public class MessageHelpers {
     }
 
     public static void showMessage(final Context ctx, final String msg, final boolean isLong) {
+        showMessage(ctx, msg, isLong, false);
+    }
+
+    /**
+     * Of an app that ends right after it (e.g. to take the settings restored): always the system's toast. It stays when the app is gone,
+     * one with a view of the app's goes with it. Two lines at most (see isSystemToastCut).
+     */
+    public static void showLastMessage(Context ctx, int resId, boolean isLong) {
+        if (ctx != null) {
+            showMessage(ctx, ctx.getResources().getString(resId), isLong, true);
+        }
+    }
+
+    private static void showMessage(final Context ctx, final String msg, final boolean isLong, final boolean isLast) {
         if (ctx == null || msg == null || msg.isEmpty()) {
             return;
         }
 
         final Context context = ctx.getApplicationContext(); // memory leak fix
 
-        Runnable toast = () -> {
-            try {
-                String finalMsg = Helpers.ellipsize(msg, MAX_LEN);
-                Toast currentToast = Toast.makeText(context, finalMsg, isLong ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT);
-                fixTextSize(currentToast, context);
-                addAndCancelPrev(currentToast);
-                currentToast.show();
-
-                setupCleanup();
-            } catch (Exception ex) { // NPE fix
-                ex.printStackTrace();
-            }
-        };
+        Runnable toast = () -> showToast(context, Helpers.ellipsize(msg, MAX_LEN), isLong ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT,
+                !isLast && isSystemToastCut() && Helpers.isAppInForeground());
 
         if (Looper.myLooper() == Looper.getMainLooper()) {
             toast.run();
         } else {
             new Handler(Looper.getMainLooper()).post(toast);
         }
+    }
+
+    /**
+     * @param isOwn with a view of the app's, which shows every line, not the system's (see isSystemToastCut)
+     */
+    private static void showToast(Context context, String msg, int duration, boolean isOwn) {
+        try {
+            // In the system's sizes, as its own toast: the app's resources may have other ones (its UI scale, its density on some displays)
+            Context toastContext = isOwn ? context.createConfigurationContext(Resources.getSystem().getConfiguration()) : context;
+            Toast currentToast = Toast.makeText(toastContext, msg, duration);
+            View ownView = isOwn ? createToastView(toastContext, msg) : null;
+
+            if (ownView != null) {
+                currentToast.setView(ownView);
+            } else {
+                fixTextSize(currentToast, context);
+            }
+
+            addAndCancelPrev(currentToast);
+            currentToast.show();
+
+            setupCleanup();
+
+            if (ownView != null) {
+                setupShownCheck(context, msg, duration, ownView);
+            }
+        } catch (Exception ex) { // NPE fix
+            ex.printStackTrace();
+        }
+    }
+
+    /**
+     * Android 12 and up cut the text of a toast they draw to two lines, for an app that targets them. One with a view of its own isn't
+     * cut, but shows only while an activity of the app is resumed.
+     */
+    private static boolean isSystemToastCut() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
+    }
+
+    private static View createToastView(Context context, String msg) {
+        View view = LayoutInflater.from(context).inflate(R.layout.message_toast, null);
+
+        ((ImageView) view.findViewById(android.R.id.icon))
+                .setImageDrawable(context.getPackageManager().getApplicationIcon(context.getApplicationInfo()));
+        ((TextView) view.findViewById(android.R.id.message)).setText(msg);
+
+        return view;
+    }
+
+    /**
+     * Android drops a toast with a view of the app's, without a word, when no activity of the app is resumed: in picture-in-picture, or
+     * while one activity opens another. The system's own shows then: cut, but there.
+     */
+    private static void setupShownCheck(Context context, String msg, int duration, View view) {
+        sShownCheck = () -> {
+            sShownCheck = null;
+
+            if (view.getParent() == null) { // no window has it
+                showToast(context, msg, duration, false);
+            }
+        };
+        sHandler.postDelayed(sShownCheck, SHOWN_CHECK_MS);
     }
 
     /**
@@ -120,6 +195,11 @@ public class MessageHelpers {
     }
 
     public static void cancelToasts() {
+        if (sShownCheck != null) {
+            sHandler.removeCallbacks(sShownCheck);
+            sShownCheck = null;
+        }
+
         if (sLastToast != null) {
             sLastToast.cancel();
             sLastToast = null;
