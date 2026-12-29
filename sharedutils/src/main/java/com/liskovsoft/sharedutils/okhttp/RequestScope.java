@@ -68,6 +68,13 @@ public final class RequestScope {
     }
 
     /**
+     * The call is over (see RequestScopeInterceptor): a cancel has nothing of it to stop
+     */
+    public synchronized void remove(Call call) {
+        mCalls.remove(call);
+    }
+
+    /**
      * The task was cancelled (e.g. its observer disposed, see RxHelper#create): nobody waits for what it gets any more
      */
     public synchronized boolean isCancelled() {
