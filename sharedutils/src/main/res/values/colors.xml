@@ -7,4 +7,7 @@
     <color name="dialog_bg_color">#101010</color>
     <color name="dialog_bg_color_old">#262628</color>
     <color name="dialog_text_color">#a1a1a6</color>
+    <!-- The system's toast on Android TV 12 and up -->
+    <color name="message_toast_background">#2f3036</color>
+    <color name="message_toast_text">#f1f0f7</color>
 </resources>
