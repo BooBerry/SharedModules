@@ -11,6 +11,7 @@ import com.liskovsoft.sharedutils.helpers.FileHelpers;
 import com.liskovsoft.sharedutils.helpers.MessageHelpers;
 import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.sharedutils.okhttp.OkHttpManager;
+import okhttp3.HttpUrl;
 import okhttp3.Interceptor;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -72,6 +73,11 @@ public final class DownloadManager {
     private int mResponseCode = -1;
     @Nullable
     private String mContentType;
+    /**
+     * See #getHost
+     */
+    @Nullable
+    private String mHost;
     /**
      * Of the server's answer to the last request: the file's size, -1 when it didn't say
      */
@@ -225,6 +231,12 @@ public final class DownloadManager {
             @Override
             public Response intercept(Chain chain) throws IOException {
                 Response originalResponse = chain.proceed(chain.request());
+                HttpUrl next = getRedirect(originalResponse);
+
+                if (next != null) {
+                    mHost = next.host();
+                }
+
                 return originalResponse.newBuilder().body(new ProgressResponseBody(originalResponse.body(), mRequest.mProgressListener)).build();
             }
         };
@@ -238,6 +250,17 @@ public final class DownloadManager {
                 .addNetworkInterceptor(intercept);
 
         return builder.build();
+    }
+
+    /**
+     * For a network interceptor: where the answer sends the request next, null when it isn't a redirect. It's to be noted from the
+     * redirect, as the interceptor isn't called for a server that can't be reached.
+     */
+    @Nullable
+    static HttpUrl getRedirect(Response response) {
+        String location = response.isRedirect() ? response.header("Location") : null;
+
+        return location != null ? response.request().url().resolve(location) : null;
     }
 
     private Uri streamToFile(InputStream is, Uri destination) {
@@ -368,6 +391,7 @@ public final class DownloadManager {
             cutReason = rest.finish();
         } catch (RuntimeException e) {
             mReadBytes = hadBytes + rest.getWritten();
+            mHost = rest.getHost();
             Log.d(TAG, "The last connection failed (%s): %s", e.getMessage(), rest.getTrail());
 
             // It has holes where the ranges that weren't read go: kept with a note of them, or not at all
@@ -446,6 +470,7 @@ public final class DownloadManager {
         mValidator = part.validator;
         // The answer to the first range, of the server the part is of: a try's report tells one that went on from a part by it
         mResponseCode = 206;
+        mHost = rest.getHost();
         mFileUri = destination;
         finishRest(rest, destination, keptBytes);
 
@@ -538,6 +563,7 @@ public final class DownloadManager {
         mIsCut = false;
         mResponseCode = -1;
         mContentType = null;
+        mHost = request.mDownloadUri.getHost();
         mContentLength = -1;
         mCutReason = null;
         mValidator = null;
@@ -602,6 +628,15 @@ public final class DownloadManager {
     @Nullable
     public String getContentType() {
         return mContentType;
+    }
+
+    /**
+     * Of the server the last request ended at, which answered it or failed: after a redirect it isn't the URL's. GitHub's release
+     * files are on release-assets.githubusercontent.com, and a network may block that one only. Null when there was no request.
+     */
+    @Nullable
+    public String getHost() {
+        return mHost;
     }
 
     /**

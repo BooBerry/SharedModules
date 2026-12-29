@@ -4,6 +4,9 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.net.Uri;
 import android.os.AsyncTask;
+
+import androidx.annotation.Nullable;
+
 import com.liskovsoft.sharedutils.helpers.FileHelpers;
 import com.liskovsoft.sharedutils.mylogger.Log;
 
@@ -64,6 +67,14 @@ public class DownloadManagerTask extends AsyncTask<Void, Integer, Integer> {
         mContext = context;
         mDownloadUrl = url;
         mDownloadManager = new DownloadManager(mContext);
+    }
+
+    /**
+     * Of the server the download ended at (see DownloadManager#getHost), for the listener to name: null before the download
+     */
+    @Nullable
+    public String getHost() {
+        return mDownloadManager.getHost();
     }
 
     @Override

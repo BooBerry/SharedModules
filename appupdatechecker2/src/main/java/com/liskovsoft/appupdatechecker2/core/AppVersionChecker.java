@@ -382,7 +382,8 @@ public class AppVersionChecker {
 
         private UpdateCheckException.Try newTry(Uri url, long startMs, @Nullable DownloadManager manager, long bytes,
                                                 @Nullable String bodyStart, @Nullable Throwable error) {
-            return new UpdateCheckException.Try(url.toString(), SystemClock.elapsedRealtime() - startMs,
+            return new UpdateCheckException.Try(url.toString(), manager != null ? manager.getHost() : null,
+                    SystemClock.elapsedRealtime() - startMs,
                     manager != null ? manager.getResponseCode() : -1, manager != null ? manager.getContentType() : null, bytes,
                     bodyStart, error);
         }

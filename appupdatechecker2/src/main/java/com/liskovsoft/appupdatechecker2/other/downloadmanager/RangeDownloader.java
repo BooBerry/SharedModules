@@ -4,6 +4,7 @@ import androidx.annotation.Nullable;
 
 import okhttp3.Call;
 import okhttp3.HttpUrl;
+import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -111,6 +112,18 @@ final class RangeDownloader {
         }
     }
 
+    /**
+     * Where a request is, as its tag: at its URL, then where each redirect leads. The error of one that can't connect doesn't say (see
+     * #open).
+     */
+    private static final class Hop {
+        /**
+         * Null before its first request
+         */
+        @Nullable
+        volatile HttpUrl url;
+    }
+
     private final OkHttpClient mClient;
     private final String mUrl;
     private final Map<String, String> mHeaders;
@@ -133,6 +146,11 @@ final class RangeDownloader {
     private ConcurrentLinkedQueue<Slice> mQueue = new ConcurrentLinkedQueue<>();
     @Nullable
     private String mCutReason;
+    /**
+     * See #getHost
+     */
+    @Nullable
+    private volatile String mHost;
     private long mPauseBetweenStagesMs = PAUSE_BETWEEN_STAGES_MS;
 
     /**
@@ -142,7 +160,7 @@ final class RangeDownloader {
      * @param totalBytes of the whole file, as the server's first answer said
      */
     RangeDownloader(OkHttpClient client, String url, Map<String, String> headers, File file, long totalBytes, Judge judge) {
-        mClient = client;
+        mClient = client.newBuilder().addNetworkInterceptor(RangeDownloader::followHop).build();
         mUrl = url;
         mHeaders = headers;
         mFile = file;
@@ -183,7 +201,8 @@ final class RangeDownloader {
         Slice first = mSlices.get(0);
 
         try {
-            first.opened = open(first.pos, first.end - 1);
+            first.opened = open(first.pos, first.end - 1, new Hop());
+            mHost = first.opened.request().url().host();
             return true;
         } catch (IOException | RuntimeException e) {
             mTrail.add("ranges: " + e.getMessage());
@@ -274,6 +293,16 @@ final class RangeDownloader {
     }
 
     /**
+     * Of the server the last request noted was at: the one that answered the first range (see #start), then the one each stage failed
+     * with. It isn't always the URL's: GitHub redirects a release file to another server, and each range asks both. Null before the
+     * first range's answer.
+     */
+    @Nullable
+    String getHost() {
+        return mHost;
+    }
+
+    /**
      * Each stage that failed with why, in order, and the probe if it failed (see #start): for the log
      */
     List<String> getTrail() {
@@ -329,18 +358,24 @@ final class RangeDownloader {
         Slice slice;
 
         while (!mAbort && (slice = mQueue.poll()) != null) {
+            Hop hop = new Hop();
+
             try {
-                read(slice);
+                read(slice, hop);
             } catch (Exception e) {
-                fail(e);
+                fail(e, hop.url);
                 return;
             }
         }
     }
 
-    private void fail(Exception error) {
+    private void fail(Exception error, @Nullable HttpUrl url) {
         // The first one is the stage's: the others are the cancelled connections', or the stage's end of it
         if (mStageError.compareAndSet(null, error)) {
+            if (url != null) {
+                mHost = url.host();
+            }
+
             abort();
         }
     }
@@ -353,11 +388,12 @@ final class RangeDownloader {
         }
     }
 
-    private void read(Slice slice) throws IOException {
+    private void read(Slice slice, Hop hop) throws IOException {
         Response opened = slice.takeOpened();
 
-        try (Response response = opened != null ? opened : open(slice.pos, slice.end - 1)) {
+        try (Response response = opened != null ? opened : open(slice.pos, slice.end - 1, hop)) {
             HttpUrl url = response.request().url();
+            hop.url = url;
             InputStream in = response.body().byteStream();
             byte[] buffer = new byte[BUFFER_BYTES];
 
@@ -395,8 +431,10 @@ final class RangeDownloader {
 
     /**
      * Asks for the bytes of a range: the answer is one to read, with its status and what range it says it has checked
+     *
+     * @param hop where the request is, also once it failed
      */
-    private Response open(long start, long endInclusive) throws IOException {
+    private Response open(long start, long endInclusive, Hop hop) throws IOException {
         Request.Builder builder = new Request.Builder().url(mUrl);
 
         for (Map.Entry<String, String> header : mHeaders.entrySet()) {
@@ -407,7 +445,9 @@ final class RangeDownloader {
         Request request = builder
                 .header("Range", "bytes=" + start + "-" + endInclusive)
                 .header("Accept-Encoding", "identity")
+                .tag(Hop.class, hop)
                 .build();
+        hop.url = request.url();
         Call call = mClient.newCall(request);
         mCalls.add(call);
 
@@ -420,7 +460,7 @@ final class RangeDownloader {
         try {
             response = call.execute();
         } catch (IOException e) {
-            throw wrap(e, request.url());
+            throw wrap(e, hop.url);
         }
 
         try {
@@ -428,6 +468,21 @@ final class RangeDownloader {
         } catch (IOException | RuntimeException e) {
             response.close();
             throw e;
+        }
+
+        return response;
+    }
+
+    /**
+     * The network interceptor of the requests: once a redirect is answered, the request is where it leads (see Hop)
+     */
+    private static Response followHop(Interceptor.Chain chain) throws IOException {
+        Response response = chain.proceed(chain.request());
+        Hop hop = chain.request().tag(Hop.class);
+        HttpUrl next = DownloadManager.getRedirect(response);
+
+        if (hop != null && next != null) {
+            hop.url = next;
         }
 
         return response;

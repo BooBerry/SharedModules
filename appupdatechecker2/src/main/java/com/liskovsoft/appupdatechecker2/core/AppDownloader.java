@@ -249,7 +249,7 @@ public class AppDownloader {
                 error = ex;
             }
 
-            mTries.add(new UpdateCheckException.Try(uri, SystemClock.elapsedRealtime() - startMs,
+            mTries.add(new UpdateCheckException.Try(uri, manager != null ? manager.getHost() : null, SystemClock.elapsedRealtime() - startMs,
                     manager != null ? manager.getResponseCode() : -1, manager != null ? manager.getContentType() : null,
                     manager != null ? manager.getReadBytes() : -1, bodyStart, error));
 

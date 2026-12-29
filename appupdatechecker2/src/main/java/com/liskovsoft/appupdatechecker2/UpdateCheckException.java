@@ -40,6 +40,12 @@ public class UpdateCheckException extends Exception {
     public static final class Try {
         public final String url;
         /**
+         * Of the server it ended at, which answered or failed: after a redirect it isn't the URL's (see DownloadManager#getHost). Null
+         * when no request was made.
+         */
+        @Nullable
+        public final String host;
+        /**
          * From the request to the end of the body, or to the error
          */
         public final long durationMs;
@@ -66,7 +72,13 @@ public class UpdateCheckException extends Exception {
 
         public Try(String url, long durationMs, int httpCode, @Nullable String contentType, long bytes, @Nullable String bodyStart,
                    @Nullable Throwable error) {
+            this(url, null, durationMs, httpCode, contentType, bytes, bodyStart, error);
+        }
+
+        public Try(String url, @Nullable String host, long durationMs, int httpCode, @Nullable String contentType, long bytes,
+                   @Nullable String bodyStart, @Nullable Throwable error) {
             this.url = url;
+            this.host = host;
             this.durationMs = durationMs;
             this.httpCode = httpCode;
             this.contentType = contentType;
@@ -79,7 +91,7 @@ public class UpdateCheckException extends Exception {
          * The same try, failed after all: e.g. a manifest downloaded whole that isn't one
          */
         public Try withError(Throwable error, @Nullable String bodyStart) {
-            return new Try(url, durationMs, httpCode, contentType, bytes, bodyStart, error);
+            return new Try(url, host, durationMs, httpCode, contentType, bytes, bodyStart, error);
         }
     }
 
