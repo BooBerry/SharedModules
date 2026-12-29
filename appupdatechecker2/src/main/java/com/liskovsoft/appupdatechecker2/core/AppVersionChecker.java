@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager.NameNotFoundException;
 import android.net.Uri;
 import android.os.AsyncTask;
+import android.os.Build;
 import android.os.SystemClock;
 
 import androidx.annotation.Nullable;
@@ -12,7 +13,6 @@ import androidx.annotation.Nullable;
 import com.liskovsoft.appupdatechecker2.UpdateCheckException;
 import com.liskovsoft.appupdatechecker2.other.downloadmanager.DownloadManager;
 import com.liskovsoft.appupdatechecker2.other.downloadmanager.DownloadManager.MyRequest;
-import com.liskovsoft.sharedutils.helpers.DeviceHelpers;
 import com.liskovsoft.sharedutils.locale.LocaleUtility;
 import com.liskovsoft.sharedutils.mylogger.Log;
 
@@ -158,9 +158,10 @@ public class AppVersionChecker {
         final int latestVersionNumber = versionMap.get(latestVersionName).optInt("versionCode", 0);
 
         final Uri[] downloadUrls;
+        final String abiUrlsKey = findAbiUrlsKey(mVersionInfo, Build.SUPPORTED_ABIS);
 
-        if (mVersionInfo.has("downloadUrlList_" + DeviceHelpers.getPrimaryAbi())) {
-            JSONArray urls = mVersionInfo.getJSONArray("downloadUrlList_" + DeviceHelpers.getPrimaryAbi());
+        if (abiUrlsKey != null) {
+            JSONArray urls = mVersionInfo.getJSONArray(abiUrlsKey);
             downloadUrls = parse(urls);
         } else if (mVersionInfo.has("downloadUrlList")) {
             JSONArray urls = mVersionInfo.getJSONArray("downloadUrlList");
@@ -244,6 +245,26 @@ public class AppVersionChecker {
         }
 
         return end == 0 ? 0 : Long.parseLong(part.substring(0, end));
+    }
+
+    /**
+     * The key of the package's download URLs for the device: of the first of its ABIs with some. Not of its primary ABI alone: an
+     * x86_64 device can run the arm64-v8a apk (Android_TV_36) or the x86 one, while downloadUrlList's, for any other device, may
+     * not install there. Null when none of its ABIs has some.
+     *
+     * @param abis the device's, most preferred first (Build#SUPPORTED_ABIS)
+     */
+    @Nullable
+    static String findAbiUrlsKey(JSONObject packageInfo, String[] abis) {
+        for (String abi : abis) {
+            String key = "downloadUrlList_" + abi;
+
+            if (packageInfo.has(key)) {
+                return key;
+            }
+        }
+
+        return null;
     }
 
     private Uri[] parse(JSONArray urls) {
