@@ -19,6 +19,7 @@ import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Point;
 import android.media.AudioManager;
+import android.media.tv.TvContract;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Build.VERSION;
@@ -613,8 +614,12 @@ public final class Helpers {
     //    return isPackageExists(context, "com.google.android.leanbacklauncher.recommendations");
     //}
 
+    /**
+     * The system has the TV provider, which keeps the channels for any launcher. Not isAndroidTVLauncher: a launcher missing from its list
+     * found no channels to show (yuliskov/SmartTube#6735, #6740).
+     */
     public static boolean isATVChannelsSupported(Context context) {
-        return VERSION.SDK_INT >= 26 && isAndroidTVLauncher(context);
+        return VERSION.SDK_INT >= 26 && context.getPackageManager().resolveContentProvider(TvContract.AUTHORITY, 0) != null;
     }
 
     public static boolean isATVRecommendationsSupported(Context context) {

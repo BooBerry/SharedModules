@@ -1,8 +1,16 @@
 package com.liskovsoft.sharedutils.helpers;
 
+import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.ProviderInfo;
+import android.media.tv.TvContract;
+
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
 
 import java.util.Random;
 import java.util.regex.Pattern;
@@ -23,6 +31,36 @@ public class HelpersTest {
         assertFalse("Values not equal", Helpers.nearlyEqual(24.554f, 59.96f, 1f));
         assertTrue("Values is equal", Helpers.nearlyEqual(59.96f, 24.554f, 36f));
         assertTrue("Values is equal", Helpers.nearlyEqual(24.554f, 59.96f, 36f));
+    }
+
+    /**
+     * yuliskov/SmartTube#6735, #6740: no launcher known to the app is installed
+     */
+    @Test
+    @Config(sdk = 28)
+    public void theTvProviderIsEnoughForTheChannels() {
+        Context context = RuntimeEnvironment.getApplication();
+        ProviderInfo tvProvider = new ProviderInfo();
+        tvProvider.packageName = "com.android.providers.tv";
+        tvProvider.name = "com.android.providers.tv.TvProvider";
+        tvProvider.authority = TvContract.AUTHORITY;
+        Shadows.shadowOf(context.getPackageManager()).addOrUpdateProvider(tvProvider);
+
+        assertTrue(Helpers.isATVChannelsSupported(context));
+    }
+
+    /**
+     * A launcher alone has nowhere to read the channels from
+     */
+    @Test
+    @Config(sdk = 28)
+    public void noChannelsWithoutTheTvProvider() {
+        Context context = RuntimeEnvironment.getApplication();
+        PackageInfo launcher = new PackageInfo();
+        launcher.packageName = "com.google.android.tvlauncher";
+        Shadows.shadowOf(context.getPackageManager()).installPackage(launcher);
+
+        assertFalse(Helpers.isATVChannelsSupported(context));
     }
 
     /**

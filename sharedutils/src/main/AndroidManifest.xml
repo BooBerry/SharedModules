@@ -7,5 +7,7 @@
         <package android:name="com.google.android.leanbacklauncher" />
         <package android:name="com.google.android.tvlauncher" />
         <package android:name="com.google.android.apps.tv.launcherx" />
+        <!-- The TV provider, see Helpers.isATVChannelsSupported -->
+        <provider android:authorities="android.media.tv" />
     </queries>
 </manifest>
