@@ -10,6 +10,7 @@ import com.liskovsoft.sharedutils.helpers.FileHelpers;
 import com.liskovsoft.sharedutils.mylogger.Log;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -22,6 +23,11 @@ import java.util.WeakHashMap;
 public class SharedPreferencesBase {
     private static final String TAG = SharedPreferencesBase.class.getSimpleName();
     private static final long PREF_MAX_SIZE_MB = 5;
+    /**
+     * Of a file that's there and can't be read (see getData)
+     */
+    private static final int READ_ATTEMPTS = 3;
+    private static final long READ_AGAIN_DELAY_MS = 20;
     /**
      * The data set on this thread is written on another (see writeInBackground)
      */
@@ -199,14 +205,43 @@ public class SharedPreferencesBase {
         }
     }
 
+    /**
+     * Null when nothing is saved, and when what's saved can't be read, after a few tries (see readData)
+     */
     final public String getData(String key) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return readData(key);
+            } catch (IOException e) {
+                Log.e(TAG, "Can't read %s, attempt %s: %s", key, attempt, e.getMessage());
+            }
+
+            if (attempt == READ_ATTEMPTS) {
+                return null;
+            }
+
+            try {
+                Thread.sleep(READ_AGAIN_DELAY_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Null only when nothing is saved: data that's there and can't be read (e.g. too many files are open) is an error. Taken for nothing
+     * saved, it'd be the defaults for the rest of the run, and a save of them would replace it. Tried once.
+     */
+    @Nullable
+    final public String readData(String key) throws IOException {
         // Don't sync hash here. Hashes won't match.
         File source = getStorageFile(key);
         // Set, and still to be written (see writeInBackground)
         String data = BackgroundDataWrites.getPending(source);
 
         if (data == null) {
-            data = FileHelpers.getFileContents(source);
+            data = FileHelpers.readFileContents(source);
         }
 
         // Migrate to plain files
