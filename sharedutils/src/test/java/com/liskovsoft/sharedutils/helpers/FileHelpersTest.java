@@ -11,6 +11,7 @@ import java.io.IOException;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 
 @RunWith(RobolectricTestRunner.class)
 public class FileHelpersTest {
@@ -41,5 +42,23 @@ public class FileHelpersTest {
     public void missingFile() {
         assertNull(FileHelpers.getFileContents(new File(mFolder.getRoot(), "missing")));
         assertNull(FileHelpers.getFileContents(null));
+    }
+
+    @Test
+    public void readMissingFileIsNoError() throws IOException {
+        assertNull(FileHelpers.readFileContents(new File(mFolder.getRoot(), "missing")));
+        assertNull(FileHelpers.readFileContents(null));
+    }
+
+    /**
+     * A directory: it's there, and can't be opened as a file, whoever runs the test
+     */
+    @Test
+    public void unreadableFileIsAnErrorNotAMissingOne() throws IOException {
+        File file = mFolder.newFolder("unreadable");
+
+        assertThrows(IOException.class, () -> FileHelpers.readFileBytes(file));
+        assertThrows(IOException.class, () -> FileHelpers.readFileContents(file));
+        assertNull(FileHelpers.getFileContents(file));
     }
 }

@@ -750,10 +750,35 @@ public class FileHelpers {
     }
 
     /**
-     * The file whole, not decoded
+     * The file whole, not decoded. Null when there's none, and when it can't be read (see readFileBytes).
      */
     @Nullable
     public static byte[] getFileBytes(File source) {
+        try {
+            return readFileBytes(source);
+        } catch (IOException e) {
+            Log.e(TAG, "Can't read %s: %s", source.getAbsolutePath(), e.getMessage());
+        }
+
+        return null;
+    }
+
+    /**
+     * As getFileContents, but a file that can't be read is an error (see readFileBytes)
+     */
+    @Nullable
+    public static String readFileContents(File source) throws IOException {
+        byte[] bytes = readFileBytes(source);
+
+        return bytes != null ? new String(bytes, Charset.forName("UTF-8")) : null;
+    }
+
+    /**
+     * The file whole, not decoded. Null only when there's none: one that's there and can't be read (e.g. too many files are open) is an
+     * error, not a file with nothing in it.
+     */
+    @Nullable
+    public static byte[] readFileBytes(File source) throws IOException {
         if (source == null || !source.exists()) {
             return null;
         }
@@ -788,13 +813,13 @@ public class FileHelpers {
 
             return out.toByteArray();
         } catch (FileNotFoundException e) {
-            Log.e(TAG, "File not found: %s", source.getAbsolutePath());
-        } catch (IOException e) {
-            e.printStackTrace();
-            Log.e(TAG, e.getMessage());
-        }
+            // Thrown for a file that can't be opened too
+            if (source.exists()) {
+                throw e;
+            }
 
-        return null;
+            return null; // deleted meanwhile
+        }
     }
 
     /**
