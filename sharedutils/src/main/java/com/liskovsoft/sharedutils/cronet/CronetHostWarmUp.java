@@ -15,9 +15,10 @@ import org.chromium.net.UrlResponseInfo;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A server's name is looked up, and a connection to it made, on Cronet's engine ahead of the requests that go to it: a request for
@@ -44,13 +45,37 @@ public final class CronetHostWarmUp {
     static final long AGAIN_MS = 30_000;
     private static final int MAX_HOSTS = 32;
     /**
+     * As many connections as a start has requests at once, its two tracks' inits, where each request takes one (see
+     * #isConnectionPerRequest). FCCTD58Z yQBpyqmTBe4: the audio's init took the one warmed up, the video's made its own, 639 ms.
+     */
+    @VisibleForTesting
+    static final int START_REQUESTS = 2;
+    /**
+     * A spare connection is asked for this long after the request it's made beside: that one takes an idle one, if there is
+     */
+    private static final long SPARE_DELAY_MS = 50;
+    /**
      * By name, when it was last warmed up (elapsed realtime). Guarded by itself.
      */
     private static final Map<String, Long> sWarmedUp = new HashMap<>();
     /**
      * The callbacks' thread, made at the first one. Guarded by sWarmedUp.
      */
-    private static ExecutorService sExecutor;
+    private static ScheduledExecutorService sExecutor;
+    /**
+     * Of the last answer
+     */
+    private static volatile boolean sIsConnectionPerRequest;
+
+    public interface Listener {
+        /**
+         * On a thread of its own
+         *
+         * @param httpCode of the answer, -1 for none
+         * @param error why there's no answer, null for one
+         */
+        void onEnded(int httpCode, @Nullable Exception error);
+    }
 
     private CronetHostWarmUp() {
     }
@@ -67,15 +92,62 @@ public final class CronetHostWarmUp {
             return;
         }
 
-        ExecutorService executor;
-
         synchronized (sWarmedUp) {
             if (!isDue(host, SystemClock.elapsedRealtime())) {
                 return;
             }
+        }
 
+        for (int i = 0; i < (sIsConnectionPerRequest ? START_REQUESTS : 1); i++) {
+            connect(engine, host, null);
+        }
+    }
+
+    /**
+     * The last answer came on a connection that takes one request at a time (HTTP/1.1 over TCP), as where the network, or a VPN, lets no
+     * HTTP/3 through. One whose answer isn't read to its end is dropped with it, and the next request makes a new one.
+     */
+    public static boolean isConnectionPerRequest() {
+        return sIsConnectionPerRequest && CronetManager.peekEngine() != null;
+    }
+
+    /**
+     * Another connection to the host than the one the request made just now takes, for the request after it (see #isConnectionPerRequest).
+     * Never throws.
+     */
+    public static void openSpare(String host, Listener listener) {
+        getExecutor().schedule(() -> {
+            CronetEngine engine = CronetManager.peekEngine();
+
+            if (engine != null) {
+                connect(engine, host, listener);
+            }
+        }, SPARE_DELAY_MS, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * After the player's own requests: a connection that's made while one of them waits is the player's
+     */
+    private static void connect(CronetEngine engine, String host, @Nullable Listener listener) {
+        try {
+            engine.newUrlRequestBuilder("https://" + host + PATH, new DropAnswer(listener), getExecutor())
+                    .setHttpMethod("HEAD")
+                    .setPriority(UrlRequest.Builder.REQUEST_PRIORITY_LOWEST)
+                    .build()
+                    .start();
+        } catch (RuntimeException e) {
+            Log.d(TAG, "Can't warm up " + host + ": " + e.getMessage());
+
+            if (listener != null) {
+                listener.onEnded(-1, e);
+            }
+        }
+    }
+
+    private static ScheduledExecutorService getExecutor() {
+        synchronized (sWarmedUp) {
             if (sExecutor == null) {
-                sExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
+                sExecutor = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
                     @Override
                     public Thread newThread(Runnable runnable) {
                         Thread thread = new Thread(runnable, "CronetHostWarmUp");
@@ -85,17 +157,16 @@ public final class CronetHostWarmUp {
                 });
             }
 
-            executor = sExecutor;
+            return sExecutor;
         }
+    }
 
-        try {
-            engine.newUrlRequestBuilder("https://" + host + PATH, new DropAnswer(), executor)
-                    .setHttpMethod("HEAD")
-                    .build()
-                    .start();
-        } catch (RuntimeException e) {
-            Log.d(TAG, "Can't warm up " + host + ": " + e.getMessage());
-        }
+    /**
+     * @param protocol as Cronet names it, e.g. "h3", "h2", "http/1.1", and "unknown" for an HTTP/1.1 the TLS handshake didn't name
+     */
+    @VisibleForTesting
+    static boolean isConnectionPerRequest(@Nullable String protocol) {
+        return protocol != null && (protocol.equals("unknown") || protocol.startsWith("http/1"));
     }
 
     /**
@@ -124,20 +195,39 @@ public final class CronetHostWarmUp {
         synchronized (sWarmedUp) {
             sWarmedUp.clear();
         }
+
+        sIsConnectionPerRequest = false;
     }
 
     /**
      * The lookup and the connection are what it's for: its answer, whatever it is, is dropped
      */
     private static final class DropAnswer extends UrlRequest.Callback {
+        @Nullable
+        private final Listener mListener;
+
+        DropAnswer(@Nullable Listener listener) {
+            mListener = listener;
+        }
+
         @Override
         public void onRedirectReceived(UrlRequest request, UrlResponseInfo info, String newLocationUrl) {
+            onAnswer(info);
             request.cancel();
         }
 
         @Override
         public void onResponseStarted(UrlRequest request, UrlResponseInfo info) {
+            onAnswer(info);
             request.cancel();
+        }
+
+        private void onAnswer(UrlResponseInfo info) {
+            sIsConnectionPerRequest = isConnectionPerRequest(info.getNegotiatedProtocol());
+
+            if (mListener != null) {
+                mListener.onEnded(info.getHttpStatusCode(), null);
+            }
         }
 
         @Override
@@ -153,6 +243,9 @@ public final class CronetHostWarmUp {
         @Override
         public void onFailed(UrlRequest request, UrlResponseInfo info, CronetException error) {
             // The player's request meets the same, and tells it
+            if (mListener != null) {
+                mListener.onEnded(-1, error);
+            }
         }
     }
 }

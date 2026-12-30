@@ -79,7 +79,8 @@ public class MessageHelpers {
     private static void showToast(Context context, String msg, int duration, boolean isOwn) {
         try {
             // In the system's sizes, as its own toast: the app's resources may have other ones (its UI scale, its density on some displays)
-            Context toastContext = isOwn ? context.createConfigurationContext(Resources.getSystem().getConfiguration()) : context;
+            Context toastContext = isOwn ? context.createConfigurationContext(Resources.getSystem().getConfiguration())
+                    : Build.VERSION.SDK_INT == Build.VERSION_CODES.N_MR1 ? new ToastContext(context) : context;
             Toast currentToast = Toast.makeText(toastContext, msg, duration);
             View ownView = isOwn ? createToastView(toastContext, msg) : null;
 

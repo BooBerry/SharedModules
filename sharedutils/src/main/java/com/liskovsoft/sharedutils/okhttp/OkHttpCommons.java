@@ -6,6 +6,7 @@ import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.sharedutils.okhttp.interceptors.RateLimitInterceptor;
 import com.liskovsoft.sharedutils.okhttp.interceptors.RequestScopeInterceptor;
+import com.liskovsoft.sharedutils.okhttp.interceptors.SleepInterceptor;
 import com.liskovsoft.sharedutils.okhttp.interceptors.UnzippingInterceptor;
 import com.localebro.okhttpprofiler.OkHttpProfilerInterceptor;
 
@@ -104,7 +105,11 @@ final class OkHttpCommons {
         // NOTE: SocketTimeoutException fix: setup connection pool with 0 (!) idle connections!
         //okBuilder.connectionPool(new ConnectionPool(0, READ_TIMEOUT_MS, TimeUnit.MILLISECONDS));
         //okBuilder.connectionPool(new ConnectionPool(10, 24, TimeUnit.HOURS)); // Video unavailable fix???
-        okBuilder.connectionPool(new ConnectionPool(20, 5, TimeUnit.MINUTES)); // fix npe on pool dispose???
+        ConnectionPool pool = new ConnectionPool(20, 5, TimeUnit.MINUTES); // fix npe on pool dispose???
+        okBuilder.connectionPool(pool);
+        // Its 5 minutes don't count the time the device sleeps
+        okBuilder.addInterceptor(new SleepInterceptor(pool));
+        okBuilder.eventListenerFactory(FailedConnections.FACTORY);
     }
 
     /**

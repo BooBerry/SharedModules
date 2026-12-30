@@ -15,6 +15,10 @@ import okhttp3.Call;
 public final class RequestScope {
     private static final ThreadLocal<RequestScope> sCurrent = new ThreadLocal<>();
     private final List<Call> mCalls = new ArrayList<>();
+    /**
+     * Run by the cancel, once (see #addOnCancel)
+     */
+    private final List<Runnable> mOnCancel = new ArrayList<>();
     private boolean mIsCancelled;
     /**
      * Where the cancel came from (see #describeCanceller), null before it
@@ -50,6 +54,7 @@ public final class RequestScope {
 
         synchronized (this) {
             mCalls.clear();
+            mOnCancel.clear();
         }
     }
 
@@ -72,6 +77,28 @@ public final class RequestScope {
      */
     public synchronized void remove(Call call) {
         mCalls.remove(call);
+    }
+
+    /**
+     * Of a task that waits for something else than its own calls, e.g. another thread's: told of the cancel, on the thread that cancels,
+     * at once when it was cancelled already
+     */
+    public void addOnCancel(Runnable onCancel) {
+        synchronized (this) {
+            if (!mIsCancelled) {
+                mOnCancel.add(onCancel);
+                return;
+            }
+        }
+
+        onCancel.run();
+    }
+
+    /**
+     * The wait is over (see #addOnCancel)
+     */
+    public synchronized void removeOnCancel(Runnable onCancel) {
+        mOnCancel.remove(onCancel);
     }
 
     /**
@@ -133,6 +160,7 @@ public final class RequestScope {
 
     public void cancel() {
         List<Call> calls;
+        List<Runnable> onCancel;
         // Before the lock: what cancelled it, told by whoever waited for the task (see #getCancelledBy)
         String cancelledBy = describeCanceller(Thread.currentThread().getStackTrace());
 
@@ -144,10 +172,16 @@ public final class RequestScope {
             mIsCancelled = true;
             calls = new ArrayList<>(mCalls);
             mCalls.clear();
+            onCancel = new ArrayList<>(mOnCancel);
+            mOnCancel.clear();
         }
 
         for (Call call : calls) {
             call.cancel();
+        }
+
+        for (Runnable runnable : onCancel) {
+            runnable.run();
         }
     }
 }
