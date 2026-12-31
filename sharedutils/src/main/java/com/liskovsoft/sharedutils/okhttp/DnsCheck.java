@@ -250,7 +250,7 @@ public final class DnsCheck {
     /**
      * Where a filtering DNS sends a name it blocks
      */
-    private static boolean isFilters(InetAddress address) {
+    static boolean isFilters(InetAddress address) {
         return address.isAnyLocalAddress() || address.isLoopbackAddress();
     }
 

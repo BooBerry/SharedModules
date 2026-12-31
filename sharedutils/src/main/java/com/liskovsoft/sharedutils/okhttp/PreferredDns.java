@@ -60,7 +60,19 @@ public final class PreferredDns implements Dns {
     @NonNull
     @Override
     public List<InetAddress> lookup(@NonNull String hostname) throws UnknownHostException {
-        return current().lookup(hostname);
+        boolean isResolved = false;
+
+        try {
+            List<InetAddress> addresses = current().lookup(hostname);
+
+            for (InetAddress address : addresses) {
+                isResolved |= !DnsCheck.isFilters(address);
+            }
+
+            return addresses;
+        } finally {
+            LastLookups.onLookup(hostname, isResolved);
+        }
     }
 
     /**
@@ -83,7 +95,7 @@ public final class PreferredDns implements Dns {
         Provider provider = prefs != null ? getProvider(prefs, type, isDoh) : null;
 
         if (provider == null) {
-            return Dns.SYSTEM;
+            return SystemDns.INSTANCE;
         }
 
         String key = getKey(provider, isDoh);
@@ -94,7 +106,7 @@ public final class PreferredDns implements Dns {
 
             if (dns == null) {
                 // The custom server isn't set for this protocol (or isn't valid)
-                return Dns.SYSTEM;
+                return SystemDns.INSTANCE;
             }
 
             Dns existing = mPublicDns.putIfAbsent(key, dns);

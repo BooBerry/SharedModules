@@ -174,7 +174,7 @@ final class OkHttpDohResolver implements Resolver {
         @Override
         public List<InetAddress> lookup(@NonNull String hostname) throws UnknownHostException {
             if (mAddresses.isEmpty() || !mHost.equalsIgnoreCase(hostname)) {
-                return Dns.SYSTEM.lookup(hostname);
+                return SystemDns.INSTANCE.lookup(hostname);
             }
 
             if (Ipv6CheckDns.isIpv6Disabled()) {

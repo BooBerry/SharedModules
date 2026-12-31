@@ -57,7 +57,7 @@ public class PreferredDnsTest {
         PreferredDns dns = new PreferredDns();
 
         getPrefs().setPreferredDnsType(GlobalPreferences.DNS_TYPE_SYSTEM);
-        assertSame(Dns.SYSTEM, dns.current());
+        assertSame(SystemDns.INSTANCE, dns.current());
 
         getPrefs().setPreferredDnsType(GlobalPreferences.DNS_TYPE_GOOGLE);
         assertTrue(dns.current() instanceof PublicDnsResolver);
@@ -66,7 +66,7 @@ public class PreferredDnsTest {
         assertTrue(dns.current() instanceof OkHttpDNSSelector);
 
         getPrefs().setPreferredDnsType(GlobalPreferences.DNS_TYPE_SYSTEM);
-        assertSame(Dns.SYSTEM, dns.current());
+        assertSame(SystemDns.INSTANCE, dns.current());
     }
 
     /**
@@ -120,14 +120,14 @@ public class PreferredDnsTest {
         getPrefs().setCustomDohUrl("https://dns.example/dns-query");
 
         getPrefs().setPreferredDnsProtocol(GlobalPreferences.DNS_PROTOCOL_PLAIN);
-        assertSame(Dns.SYSTEM, dns.current());
+        assertSame(SystemDns.INSTANCE, dns.current());
 
         getPrefs().setPreferredDnsProtocol(GlobalPreferences.DNS_PROTOCOL_DOH);
         getPrefs().setCustomDohUrl(null);
-        assertSame(Dns.SYSTEM, dns.current());
+        assertSame(SystemDns.INSTANCE, dns.current());
 
         getPrefs().setCustomDohUrl("http://dns.example/dns-query");
-        assertSame(Dns.SYSTEM, dns.current());
+        assertSame(SystemDns.INSTANCE, dns.current());
     }
 
     /**
@@ -177,7 +177,7 @@ public class PreferredDnsTest {
     public void anUnknownTypeIsTheSystemsDns() {
         getPrefs().setPreferredDnsType(99);
 
-        assertSame(Dns.SYSTEM, new PreferredDns().current());
+        assertSame(SystemDns.INSTANCE, new PreferredDns().current());
     }
 
     /**

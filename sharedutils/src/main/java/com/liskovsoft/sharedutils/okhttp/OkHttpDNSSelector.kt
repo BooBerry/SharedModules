@@ -31,7 +31,7 @@ class OkHttpDNSSelector(private val mode: IPvMode) : Dns {
     }
 
     override fun lookup(hostname: String): List<InetAddress> {
-        var addresses = Dns.SYSTEM.lookup(hostname)
+        var addresses = SystemDns.INSTANCE.lookup(hostname)
 
         // More memory efficient
         addresses = when (mode) {

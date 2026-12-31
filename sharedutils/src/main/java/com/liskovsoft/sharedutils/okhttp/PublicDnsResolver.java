@@ -300,7 +300,7 @@ public class PublicDnsResolver implements Dns {
 
         // Fallback to system DNS only if nothing was resolved
         if (result.isEmpty()) {
-            return Dns.SYSTEM.lookup(hostname);
+            return SystemDns.INSTANCE.lookup(hostname);
         }
 
         return result;
@@ -310,7 +310,7 @@ public class PublicDnsResolver implements Dns {
      * The system's addresses, without the IPv6 ones when there are others: IPv6 doesn't connect
      */
     private static List<InetAddress> lookupSystemIpv4First(String hostname) throws UnknownHostException {
-        List<InetAddress> addresses = Dns.SYSTEM.lookup(hostname);
+        List<InetAddress> addresses = SystemDns.INSTANCE.lookup(hostname);
         List<InetAddress> ipv4Addresses = new ArrayList<>();
 
         for (InetAddress address : addresses) {
