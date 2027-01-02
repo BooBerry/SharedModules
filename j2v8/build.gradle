@@ -6,6 +6,8 @@ android {
     compileSdkVersion project.ext.compileSdkVersion
     buildToolsVersion project.ext.buildToolsVersion
     testOptions.unitTests.includeAndroidResources = true
+    // Android 14 refuses a writable dex file to an app that targets it, and Mockito makes its mocks in those
+    testOptions.targetSdk = 33
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_24

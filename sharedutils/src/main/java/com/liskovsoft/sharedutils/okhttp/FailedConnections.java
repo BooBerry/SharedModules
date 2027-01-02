@@ -42,6 +42,12 @@ public final class FailedConnections extends EventListener {
     // Several addresses may be tried at once, each on a thread of its own
     private volatile boolean mIsConnecting;
     private volatile String mConnection = NONE;
+    /**
+     * Of the request the call is made for, when it wants to know (see CallConnection): the listener is made with the call, on the
+     * thread that makes it, and its connects may run on others
+     */
+    @Nullable
+    private final CallConnection mCallConnection = CallConnection.current();
 
     private static final class Failed {
         final String connection;
@@ -53,6 +59,9 @@ public final class FailedConnections extends EventListener {
     }
 
     private FailedConnections() {
+        if (mCallConnection != null) {
+            mCallConnection.onCall();
+        }
     }
 
     @Override
@@ -64,12 +73,25 @@ public final class FailedConnections extends EventListener {
     public void connectStart(@NonNull Call call, @NonNull InetSocketAddress inetSocketAddress, @NonNull Proxy proxy) {
         mIsConnecting = true;
         mConnection = NONE;
+
+        if (mCallConnection != null) {
+            mCallConnection.onConnect();
+        }
     }
 
     @Override
     public void connectionAcquired(@NonNull Call call, @NonNull Connection connection) {
+        if (mCallConnection != null) {
+            mCallConnection.onAcquired(connection, mIsConnecting);
+        }
+
         mConnection = mIsConnecting ? NEW : REUSED;
         mIsConnecting = false;
+    }
+
+    @Override
+    public void connectionReleased(@NonNull Call call, @NonNull Connection connection) {
+        CallConnection.onReleased(connection);
     }
 
     @Override

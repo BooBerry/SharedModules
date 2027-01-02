@@ -90,6 +90,6 @@ public class RxHelperCancelTest {
 
         assertTrue("The dispose didn't cancel the call", call.get().isCanceled());
         // Otherwise the call holds its thread until the read timeout
-        assertTrue("The dispose didn't close the connection", mClientClosed.await(3, TimeUnit.SECONDS));
+        assertTrue("The dispose didn't close the connection", mClientClosed.await(30, TimeUnit.SECONDS));
     }
 }

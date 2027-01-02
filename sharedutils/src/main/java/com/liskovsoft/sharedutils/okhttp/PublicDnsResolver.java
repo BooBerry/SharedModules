@@ -67,8 +67,7 @@ public class PublicDnsResolver implements Dns {
      * the round trips seen. Each server was waited for till its timeout before the next was asked: three starts lost 2.5 s each to
      * one that didn't answer, then the next answered in ~40 ms, and one of them never played (Z6R2NPPX).
      */
-    @VisibleForTesting
-    static final long HEDGE_MS = 400;
+    private static final long HEDGE_MS = 400;
     /**
      * Over UDP, a server that hasn't answered in this long is asked once more, once every other was asked: a query is one packet, which may
      * be lost, and its server waited for in vain till the timeout. HMB96AME, a Wi-Fi losing packets: both servers' were lost at once at
@@ -97,6 +96,7 @@ public class PublicDnsResolver implements Dns {
      * answered in HEDGE_MS
      */
     private final List<Resolver> mServers;
+    private final long mHedgeMs;
     private volatile int mAnswering;
     /**
      * By name and type: the addresses got, kept for their records' TTL, as the system's resolver keeps them. Each new connection of the
@@ -135,13 +135,21 @@ public class PublicDnsResolver implements Dns {
         }
     }
 
+    private PublicDnsResolver(List<Resolver> servers) {
+        this(servers, HEDGE_MS);
+    }
+
+    /**
+     * @param hedgeMs as HEDGE_MS
+     */
     @VisibleForTesting
-    PublicDnsResolver(List<Resolver> servers) {
+    PublicDnsResolver(List<Resolver> servers, long hedgeMs) {
         if (servers.isEmpty()) {
             throw new IllegalArgumentException("No DNS server");
         }
 
         mServers = new ArrayList<>(servers);
+        mHedgeMs = hedgeMs;
         Duration timeout = Duration.ofMillis(Math.min(SERVER_TIMEOUT_MS, QUERY_TIMEOUT_MS / mServers.size()));
 
         for (Resolver server : mServers) {
@@ -494,7 +502,7 @@ public class PublicDnsResolver implements Dns {
 
             while (waiting > 0 || turn < turns) {
                 if (waiting > 0) {
-                    long waitMs = turn == 1 && count == 1 ? ASK_AGAIN_MS : HEDGE_MS;
+                    long waitMs = turn == 1 && count == 1 ? ASK_AGAIN_MS : mHedgeMs;
                     Future<Answer> done = turn < turns ? answers.poll(waitMs, TimeUnit.MILLISECONDS) : answers.take();
 
                     if (done != null) {

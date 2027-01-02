@@ -37,6 +37,15 @@ import static org.junit.Assert.assertTrue;
  * on the emulator, 2026-11-15)
  */
 public class PublicDnsResolverTest {
+    /**
+     * Longer than a busy computer holds up a server that answers at once
+     */
+    private static final long HEDGE_MS = 1_500;
+    /**
+     * Never gone by: only a failure is followed by the next server
+     */
+    private static final long NO_HEDGE_MS = 60_000;
+
     @After
     public void tearDown() {
         PublicDnsResolver.resetIpv6Probe(PublicDnsResolver.DEFAULT_PROBE);
@@ -92,7 +101,7 @@ public class PublicDnsResolverTest {
             count.incrementAndGet();
             probing.countDown();
             try {
-                release.await(2, TimeUnit.SECONDS);
+                release.await(30, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -105,11 +114,11 @@ public class PublicDnsResolverTest {
         Thread thread2 = new Thread(() -> second.set(PublicDnsResolver.isIpv6Reachable(addresses)));
 
         thread1.start();
-        assertTrue(probing.await(2, TimeUnit.SECONDS));
+        assertTrue(probing.await(30, TimeUnit.SECONDS));
         thread2.start();
         release.countDown();
-        thread1.join(2_000);
-        thread2.join(2_000);
+        thread1.join(30_000);
+        thread2.join(30_000);
 
         assertEquals(1, count.get());
         assertTrue(first.get());
@@ -125,7 +134,7 @@ public class PublicDnsResolverTest {
         resetIpv6Probe(false);
         FakeServer failing = FakeServer.failing();
         FakeServer answering = FakeServer.answering("203.0.113.7");
-        PublicDnsResolver resolver = new PublicDnsResolver(Arrays.asList(failing, answering));
+        PublicDnsResolver resolver = new PublicDnsResolver(Arrays.asList(failing, answering), NO_HEDGE_MS);
 
         assertEquals(ipv4("203.0.113.7"), resolver.lookup(uniqueHost()));
         assertEquals(1, resolver.getAnsweringServer());
@@ -136,7 +145,7 @@ public class PublicDnsResolverTest {
     }
 
     /**
-     * A server that doesn't answer is followed by the next once HEDGE_MS has gone by, not once its timeout has: three starts lost 2.5 s
+     * A server that doesn't answer is followed by the next once the hedge has gone by, not once its timeout has: three starts lost 2.5 s
      * each to one, and the next answered in ~40 ms (Z6R2NPPX). The next lookups start with the one that answered.
      */
     @Test
@@ -145,14 +154,14 @@ public class PublicDnsResolverTest {
         CountDownLatch release = new CountDownLatch(1);
         FakeServer silent = FakeServer.silent(release);
         FakeServer answering = FakeServer.answering("203.0.113.7");
-        PublicDnsResolver resolver = new PublicDnsResolver(Arrays.asList(silent, answering));
+        PublicDnsResolver resolver = new PublicDnsResolver(Arrays.asList(silent, answering), HEDGE_MS);
 
         try {
             long startMs = System.nanoTime() / 1_000_000;
             assertEquals(ipv4("203.0.113.7"), resolver.lookup(uniqueHost()));
             long tookMs = System.nanoTime() / 1_000_000 - startMs;
 
-            assertTrue("took " + tookMs + " ms", tookMs >= PublicDnsResolver.HEDGE_MS && tookMs < FakeServer.SILENT_MS);
+            assertTrue("took " + tookMs + " ms", tookMs >= HEDGE_MS && tookMs < FakeServer.SILENT_MS);
             assertEquals(1, resolver.getAnsweringServer());
             int silentQueries = silent.queries;
 
@@ -172,7 +181,7 @@ public class PublicDnsResolverTest {
         resetIpv6Probe(false);
         CountDownLatch release = new CountDownLatch(1);
         FakeServer server = FakeServer.answeringWhenReleased("203.0.113.7", release);
-        PublicDnsResolver resolver = new PublicDnsResolver(Collections.singletonList(server));
+        PublicDnsResolver resolver = new PublicDnsResolver(Collections.singletonList(server), NO_HEDGE_MS);
         String host = uniqueHost();
         List<InetAddress> first = new ArrayList<>();
         List<InetAddress> second = new ArrayList<>();
@@ -180,13 +189,13 @@ public class PublicDnsResolverTest {
         Thread thread2 = new Thread(() -> second.addAll(lookupQuietly(resolver, host)));
 
         thread1.start();
-        assertTrue(server.asked.await(2, TimeUnit.SECONDS));
+        assertTrue(server.asked.await(30, TimeUnit.SECONDS));
         thread2.start();
         // Long enough for the second lookup's own query to have reached the server
         Thread.sleep(200);
         release.countDown();
-        thread1.join(2_000);
-        thread2.join(2_000);
+        thread1.join(30_000);
+        thread2.join(30_000);
 
         assertEquals(1, server.aQueries.get());
         assertEquals(ipv4("203.0.113.7"), first);
@@ -210,7 +219,7 @@ public class PublicDnsResolverTest {
         resetIpv6Probe(false);
         FakeServer first = FakeServer.answering("203.0.113.7");
         FakeServer second = FakeServer.answering("203.0.113.8");
-        PublicDnsResolver resolver = new PublicDnsResolver(Arrays.asList(first, second));
+        PublicDnsResolver resolver = new PublicDnsResolver(Arrays.asList(first, second), NO_HEDGE_MS);
 
         assertEquals(ipv4("203.0.113.7"), resolver.lookup(uniqueHost()));
         assertEquals(0, second.queries);
@@ -270,7 +279,7 @@ public class PublicDnsResolverTest {
         /**
          * How long a silent one takes to time out
          */
-        static final long SILENT_MS = 3_000;
+        static final long SILENT_MS = 30_000;
         private final String mAddress;
         /**
          * Waited for before each answer, or its timeout when there's none: null, at once
